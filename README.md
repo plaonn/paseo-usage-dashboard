@@ -1,8 +1,16 @@
+<p align="left">
+  <img src="server/icon.svg" alt="Paseo Usage icon" width="48" height="48">
+</p>
+
 # paseo-usage-dashboard
 
 [한국어](README.ko.md)
 
 A lightweight, zero-dependency web dashboard (PWA) for viewing AI quota usage already collected by [Paseo](https://paseo.sh) — without opening Paseo or exposing credentials.
+
+<p align="center">
+  <img src="docs/screenshot-en.png" alt="Paseo Usage dashboard screenshot (English)" width="420">
+</p>
 
 ## Highlights
 

@@ -1,8 +1,16 @@
+<p align="left">
+  <img src="server/icon.svg" alt="Paseo Usage 아이콘" width="48" height="48">
+</p>
+
 # paseo-usage-dashboard
 
 [English](README.md)
 
 [Paseo](https://paseo.sh)가 이미 수집한 AI 사용량 정보를 Paseo에 접속하지 않고도 모바일·웹에서 한눈에 볼 수 있는 초경량 대시보드(PWA)입니다.
+
+<p align="center">
+  <img src="docs/screenshot-ko.png" alt="Paseo 사용량 대시보드 스크린샷 (한국어)" width="420">
+</p>
 
 ## 특징
 
