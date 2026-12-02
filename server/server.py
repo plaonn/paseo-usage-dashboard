@@ -43,6 +43,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/manifest.webmanifest":
             with open(os.path.join(HERE, "manifest.webmanifest"), "rb") as f:
                 self._send(200, f.read(), "application/manifest+json")
+        elif self.path == "/icon.svg":
+            with open(os.path.join(HERE, "icon.svg"), "rb") as f:
+                self._send(200, f.read(), "image/svg+xml")
         elif self.path == "/usage.json":
             try:
                 with open(DATA, "rb") as f:
