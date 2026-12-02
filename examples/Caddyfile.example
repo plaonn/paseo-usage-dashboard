@@ -1,4 +1,4 @@
-usage.example.com {
+paseo-usage.example.com {
 	log {
 		output discard
 	}

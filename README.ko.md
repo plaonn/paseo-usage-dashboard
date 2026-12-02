@@ -65,7 +65,7 @@ examples/
 
      ```json
      {
-       "url": "https://usage.example.com/push",
+       "url": "https://paseo-usage.example.com/push",
        "token": "your-long-random-secret"
      }
      ```
