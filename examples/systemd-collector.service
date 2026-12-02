@@ -1,0 +1,6 @@
+[Unit]
+Description=Collect anonymized Paseo usage snapshot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /ABSOLUTE/PATH/TO/paseo-usage-dashboard/collector/collect.py

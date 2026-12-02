@@ -1,0 +1,18 @@
+[Unit]
+Description=Paseo usage dashboard server (loopback 9475)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/paseo-usage/server.py
+# Omit EnvironmentFile to run in read-only mode (same-host local file mode).
+EnvironmentFile=-/etc/paseo-usage.env
+DynamicUser=yes
+StateDirectory=paseo-usage
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

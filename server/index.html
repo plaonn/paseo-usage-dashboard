@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="dark">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Usage</title>
+<style>
+  :root {
+    --bg: #141517;
+    --card: #1b1c1f;
+    --border: #2a2c30;
+    --pill: #2c2e33;
+    --track: #34373e;
+    --fg: #eceef2;
+    --dim: #8c919c;
+    --ok: #5ec27e;
+    --warning: #e5a93c;
+    --danger: #dc7470;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 18px 16px 32px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif;
+    max-width: 680px;
+    margin-inline: auto;
+  }
+  header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  h1 { font-size: 22px; font-weight: 700; margin: 0 0 4px; letter-spacing: -0.02em; }
+  #meta { color: var(--dim); font-size: 12.5px; }
+  #meta.stale { color: var(--warning); }
+  .actions { display: flex; gap: 6px; padding-top: 2px; }
+  .btn {
+    background: var(--card);
+    color: var(--dim);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    cursor: pointer;
+    line-height: 1.3;
+  }
+  .btn:hover { color: var(--fg); border-color: #3d4048; }
+  .btn.active { color: var(--fg); background: var(--pill); border-color: #4a4e57; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 12px;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .icon { width: 16px; height: 16px; flex: 0 0 16px; display: block; opacity: 0.85; }
+  .name { font-size: 15px; font-weight: 600; }
+  .plan {
+    background: var(--pill);
+    color: #b4b9c4;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .reorder { display: none; gap: 4px; }
+  body.editing .reorder { display: flex; }
+  .move {
+    background: var(--pill);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    width: 28px;
+    height: 26px;
+    font-size: 13px;
+    cursor: pointer;
+    padding: 0;
+  }
+  .move:disabled { opacity: 0.3; cursor: default; }
+  .row { margin: 13px 0; }
+  .row:last-child { margin-bottom: 0; }
+  .row-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 13.5px;
+    margin-bottom: 6px;
+  }
+  .row-label { font-weight: 500; }
+  .row-pct { font-variant-numeric: tabular-nums; font-weight: 500; }
+  .bar { height: 6px; background: var(--track); border-radius: 999px; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
+  .bar i.warning { background: var(--warning); }
+  .bar i.danger { background: var(--danger); }
+  .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    margin-top: 12px;
+    font-size: 13px;
+  }
+  .kv span:first-child { color: var(--dim); }
+  .kv span:last-child { color: var(--fg); font-weight: 500; }
+  .note { color: var(--dim); font-size: 13px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="title">Usage</h1>
+    <div id="meta">Loading…</div>
+  </div>
+  <div class="actions">
+    <button id="editBtn" class="btn" type="button">Order</button>
+  </div>
+</header>
+<div id="app"></div>
+<script>
+const STALE_MIN = 20;
+const ORDER_KEY = "paseo-usage-order";
+const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
+let lastDoc = null;
+
+const T = IS_KO ? {
+  lang: "ko",
+  title: "사용량",
+  loading: "불러오는 중…",
+  loadErr: "데이터를 불러오지 못함",
+  order: "순서",
+  done: "완료",
+  updated: x => "마지막 갱신 " + x,
+  stale: " · 수집기 업데이트가 멈춘 것 같아요",
+  justNow: "방금",
+  minsAgo: m => m + "분 전",
+  hrsAgo: h => h + "시간 전",
+  pctLeft: p => p + "% 남음",
+  balLeft: v => v + " 남음",
+  unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
+  resetSoon: "곧 재설정",
+  limitReached: "한도에 도달함",
+  resetIn: (d, h, m) => d > 0
+    ? (h > 0 ? d + "일 " + h + "시간 후 재설정" : d + "일 후 재설정")
+    : h > 0
+      ? (m > 0 ? h + "시간 " + m + "분 후 재설정" : h + "시간 후 재설정")
+      : m + "분 후 재설정",
+  absTime: (t, days) => {
+    const h = t.getHours(), m = String(t.getMinutes()).padStart(2, "0");
+    const clock = (h < 12 ? "오전 " : "오후 ") + (h % 12 || 12) + ":" + m;
+    const wk = ["일", "월", "화", "수", "목", "금", "토"][t.getDay()];
+    if (days === 0) return clock;
+    if (days < 6) return wk + " " + clock;
+    return (t.getMonth() + 1) + "월 " + t.getDate() + "일 (" + wk + ") " + clock;
+  },
+} : {
+  lang: "en",
+  title: "Usage",
+  loading: "Loading…",
+  loadErr: "Failed to load usage data",
+  order: "Order",
+  done: "Done",
+  updated: x => "Updated " + x,
+  stale: " · Collector updates may have stopped",
+  justNow: "just now",
+  minsAgo: m => m + "m ago",
+  hrsAgo: h => h + "h ago",
+  pctLeft: p => p + "% left",
+  balLeft: v => v + " left",
+  unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
+  resetSoon: "Resetting soon",
+  limitReached: "Limit reached",
+  resetIn: (d, h, m) => d > 0
+    ? (h > 0 ? "Resets in " + d + "d " + h + "h" : "Resets in " + d + "d")
+    : h > 0
+      ? (m > 0 ? "Resets in " + h + "h " + m + "m" : "Resets in " + h + "h")
+      : "Resets in " + m + "m",
+  absTime: (t, days) => {
+    const clock = t.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    if (days === 0) return clock;
+    if (days < 6) return t.toLocaleDateString("en-US", { weekday: "short" }) + " " + clock;
+    return t.toLocaleDateString("en-US", { month: "short", day: "numeric", weekday: "short" }) + ", " + clock;
+  },
+};
+
+document.documentElement.lang = T.lang;
+document.title = T.title;
+document.getElementById("title").textContent = T.title;
+document.getElementById("meta").textContent = T.loading;
+document.getElementById("editBtn").textContent = T.order;
+
+const el = (t, c, x) => {
+  const e = document.createElement(t);
+  if (c) e.className = c;
+  if (x != null) e.textContent = x;
+  return e;
+};
+
+const ago = ms => {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return T.justNow;
+  if (m < 60) return T.minsAgo(m);
+  return T.hrsAgo(Math.round(m / 60));
+};
+
+function fmtReset(iso, reached) {
+  const parts = [];
+  if (iso) {
+    const t = new Date(iso);
+    const ms = t - Date.now();
+    if (!isNaN(ms)) {
+      if (ms <= 0) {
+        parts.push(T.resetSoon);
+      } else {
+        const mins = Math.round(ms / 60000);
+        const days = Math.floor(mins / 1440);
+        const hrs = Math.floor((mins % 1440) / 60);
+        const rem = mins % 60;
+        parts.push(T.resetIn(days, hrs, rem));
+        parts.push(T.absTime(t, days));
+      }
+    }
+  }
+  if (reached) parts.push(T.limitReached);
+  return parts.join(" · ");
+}
+
+function iconSrc(svg) {
+  if (!svg || !svg.startsWith("<svg")) return null;
+  const colored = svg.replace(/currentColor/g, "#d4d7de");
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
+}
+
+function loadOrder() {
+  try {
+    const a = JSON.parse(localStorage.getItem(ORDER_KEY) || "[]");
+    return Array.isArray(a) ? a : [];
+  } catch { return []; }
+}
+
+function saveOrder(keys) {
+  try { localStorage.setItem(ORDER_KEY, JSON.stringify(keys)); } catch {}
+}
+
+function orderedAccounts(accounts) {
+  const saved = loadOrder();
+  const rank = new Map(saved.map((k, i) => [k, i]));
+  return accounts
+    .map((a, i) => ({ a, i, r: rank.has(a.key || a.source) ? rank.get(a.key || a.source) : 10000 + i }))
+    .sort((x, y) => x.r - y.r)
+    .map(x => x.a);
+}
+
+function moveCard(idx, delta) {
+  if (!lastDoc) return;
+  const list = orderedAccounts(lastDoc.accounts);
+  const next = idx + delta;
+  if (next < 0 || next >= list.length) return;
+  const keys = list.map(a => a.key || a.source);
+  [keys[idx], keys[next]] = [keys[next], keys[idx]];
+  saveOrder(keys);
+  render(lastDoc);
+}
+
+function render(doc) {
+  lastDoc = doc;
+  const now = Date.now();
+  const pushTs = Date.parse(doc.generatedAt);
+  const fetchedTimes = (doc.accounts || [])
+    .map(a => Date.parse(a.fetchedAt))
+    .filter(t => Number.isFinite(t));
+  const dataTs = fetchedTimes.length ? Math.min(pushTs, ...fetchedTimes) : pushTs;
+  const pushAge = now - pushTs;
+  const meta = document.getElementById("meta");
+  meta.textContent = T.updated(ago(now - dataTs));
+  meta.className = pushAge > STALE_MIN * 60000 ? "stale" : "";
+  if (pushAge > STALE_MIN * 60000) meta.textContent += T.stale;
+
+  const app = document.getElementById("app");
+  app.replaceChildren();
+  const list = orderedAccounts(doc.accounts || []);
+
+  list.forEach((a, idx) => {
+    const card = el("div", "card");
+    const head = el("div", "card-head");
+    const title = el("div", "card-title");
+    const src = iconSrc(a.icon);
+    if (src) {
+      const img = el("img", "icon");
+      img.src = src;
+      img.alt = "";
+      title.append(img);
+    }
+    title.append(el("span", "name", a.name));
+    if (a.plan) title.append(el("span", "plan", a.plan));
+
+    const controls = el("div", "reorder");
+    const up = el("button", "move", "↑");
+    up.type = "button";
+    up.disabled = idx === 0;
+    up.onclick = () => moveCard(idx, -1);
+    const dn = el("button", "move", "↓");
+    dn.type = "button";
+    dn.disabled = idx === list.length - 1;
+    dn.onclick = () => moveCard(idx, 1);
+    controls.append(up, dn);
+
+    head.append(title, controls);
+    card.append(head);
+
+    if (a.status !== "available") {
+      card.append(el("div", "note", T.unavail(a.problem)));
+    }
+
+    for (const w of a.windows || []) {
+      const rem = w.remainingPct != null
+        ? Math.max(0, Math.min(100, w.remainingPct))
+        : Math.max(0, Math.min(100, 100 - (w.usedPct || 0)));
+      const row = el("div", "row");
+      const top = el("div", "row-top");
+      top.append(el("span", "row-label", w.label || w.id));
+      top.append(el("span", "row-pct", T.pctLeft(Math.round(rem))));
+
+      const bar = el("div", "bar");
+      const fill = el("i", w.tone === "danger" || w.tone === "warning" ? w.tone : "");
+      fill.style.width = rem + "%";
+      bar.append(fill);
+
+      row.append(top, bar);
+      const subText = fmtReset(w.resetsAt, rem <= 0);
+      if (subText) row.append(el("div", "sub", subText));
+      card.append(row);
+    }
+
+    for (const b of a.balances || []) {
+      const kv = el("div", "kv");
+      kv.append(el("span", "", b.label));
+      kv.append(el("span", "", T.balLeft(b.remaining)));
+      card.append(kv);
+    }
+
+    for (const d of a.details || []) {
+      const kv = el("div", "kv");
+      kv.append(el("span", "", d.label));
+      kv.append(el("span", "", d.value));
+      card.append(kv);
+    }
+
+    app.append(card);
+  });
+}
+
+async function load() {
+  try {
+    const r = await fetch("usage.json", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+  } catch {
+    document.getElementById("meta").textContent = T.loadErr;
+  }
+}
+
+document.getElementById("editBtn").onclick = () => {
+  const on = document.body.classList.toggle("editing");
+  const btn = document.getElementById("editBtn");
+  btn.textContent = on ? T.done : T.order;
+  btn.classList.toggle("active", on);
+};
+
+load();
+setInterval(load, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>

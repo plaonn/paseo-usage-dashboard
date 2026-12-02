@@ -1,0 +1,91 @@
+# paseo-usage-dashboard
+
+[English](README.md)
+
+[Paseo](https://paseo.sh)가 이미 수집한 AI 사용량 정보를 Paseo에 접속하지 않고도 모바일·웹에서 한눈에 볼 수 있는 초경량 대시보드(PWA)입니다.
+
+## 특징
+
+- **외부 의존성 없음**: Python 3 표준 라이브러리와 정적 HTML 파일 1장으로 동작합니다.
+- **익명화 기본 적용**: 이메일·계정 ID·인증 토큰은 전송하지 않고, 제공자 이름·아이콘·플랜·남은 비율·리셋 시각·상태(`tone`)·부가 항목만 표시합니다.
+- **두 가지 운영 모드**:
+  - **단일 PC (비분리 모드)**: 수집기가 `usage.json`을 로컬 파일로 바로 기록하고, `server.py`(읽기 전용)나 Caddy·nginx로 서빙합니다.
+  - **분리 서버 (푸시 모드)**: Paseo가 도는 PC에서 상시 서버(Raspberry Pi, VPS 등)로 Bearer 토큰 인증 `POST /push`를 보냅니다.
+- **OS 무관 수집기**: `paseo usage ls --json`과 Python 3가 동작하는 macOS·Linux·Windows 어디서나 실행됩니다.
+- **효율적인 1분 폴링**: Paseo 내부 5분 캐시를 그대로 활용해 외부 API 부하를 늘리지 않으며, 내용이 바뀌지 않으면 전송을 생략합니다(5분 하트비트).
+- **자동 언어 감지 (`ko` / `en`)**: 브라우저 로케일에 맞춰 한국어·영어를 자동으로 전환하고, 화면에서 카드 순서를 직접 바꿔 브라우저에 저장할 수 있습니다.
+
+## 구성
+
+```text
+collector/
+  collect.py              # `paseo usage ls --json` 수집·정제 후 로컬 저장 또는 HTTP POST
+  config.json.example     # 원격 푸시 모드 설정 예시
+server/
+  server.py               # 정적 서빙 + (토큰 설정 시에만) POST /push 수신
+  index.html              # 단일 파일 반응형 대시보드 (한/영 자동 전환)
+  manifest.webmanifest    # PWA 매니페스트 ("홈 화면에 추가")
+examples/
+  launchd.plist.example          # macOS 1분 주기 예시
+  systemd-collector.service      # Linux 수집기 서비스 예시
+  systemd-collector.timer        # Linux 1분 타이머 예시
+  systemd-server.service         # 서버 systemd 유닛 예시
+  Caddyfile.example              # 자동 HTTPS 리버스 프록시 예시
+```
+
+## 빠른 시작
+
+### 방법 A: 같은 PC에서 바로 서빙 (비분리 모드)
+
+1. 정제된 스냅샷을 로컬 파일로 저장합니다.
+
+   ```bash
+   python3 collector/collect.py --output /var/lib/paseo-usage/usage.json
+   ```
+
+2. `PASEO_USAGE_TOKEN` 없이 `server.py`를 띄우면 읽기 전용으로 동작합니다(`POST /push` 비활성).
+
+   ```bash
+   DATA_FILE=/var/lib/paseo-usage/usage.json PORT=9475 python3 server/server.py
+   ```
+
+   또는 `index.html`, `manifest.webmanifest`, `usage.json`을 한 폴더에 두고 Caddy·nginx로 정적 서빙만 해도 됩니다.
+
+3. `collector/collect.py`를 1분마다 실행하도록 `launchd`(macOS), `systemd` 타이머/`cron`(Linux), 작업 스케줄러(Windows)에 등록합니다.
+
+### 방법 B: 분리 서버로 푸시 (Paseo PC → 상시 서버)
+
+1. **서버 쪽**:
+   - `server/server.py`, `server/index.html`, `server/manifest.webmanifest`를 `/opt/paseo-usage/`에 복사합니다.
+   - 긴 랜덤 토큰을 만들어 `/etc/paseo-usage.env`에 `PASEO_USAGE_TOKEN=<토큰>` 형식으로 저장합니다(`chmod 600`).
+   - `examples/systemd-server.service`를 설치·활성화하고(`systemctl enable --now paseo-usage`), HTTPS 리버스 프록시를 연결합니다(`examples/Caddyfile.example` 참고).
+
+2. **Paseo가 설치된 PC 쪽**:
+   - `collector/config.json.example`을 참고해 `~/.config/paseo-usage/config.json`(`chmod 600`)을 만듭니다.
+
+     ```json
+     {
+       "url": "https://usage.example.com/push",
+       "token": "your-long-random-secret"
+     }
+     ```
+
+   - 1회 테스트 후 1분 주기 스케줄러(`examples/launchd.plist.example` 또는 `examples/systemd-collector.*`)를 등록합니다.
+
+     ```bash
+     python3 collector/collect.py
+     ```
+
+## 환경 변수 (`server/server.py`)
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `HOST` | `127.0.0.1` | 바인드 주소 |
+| `PORT` | `9475` | 바인드 포트 |
+| `PASEO_USAGE_TOKEN` | *(미설정)* | 설정 시 `Authorization: Bearer <token>`으로 `POST /push` 활성화, 미설정 시 읽기 전용 |
+| `STATE_DIRECTORY` | `/var/lib/paseo-usage` | `usage.json` 저장 디렉터리 |
+| `DATA_FILE` | `$STATE_DIRECTORY/usage.json` | `usage.json` 경로 직접 지정 |
+
+## 라이선스
+
+MIT
