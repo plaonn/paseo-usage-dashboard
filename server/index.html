@@ -17,9 +17,9 @@
     --track: #34373e;
     --fg: #eceef2;
     --dim: #8c919c;
-    --ok: #5ec27e;
-    --warning: #e5a93c;
-    --danger: #dc7470;
+    --ok: #6cb17b;
+    --warning: #c09664;
+    --danger: #d8847b;
   }
   * { box-sizing: border-box; }
   body {
@@ -258,6 +258,62 @@ function fmtReset(iso, reached) {
   return parts.join(" · ");
 }
 
+function usedPercent(w) {
+  if (w.usedPct != null) return w.usedPct;
+  if (w.remainingPct != null) return 100 - w.remainingPct;
+  return null;
+}
+
+function usagePace(w, forecastAt, nowMs) {
+  if (forecastAt == null) return { kind: "unknown" };
+  const resetMs = Date.parse(w.resetsAt || "");
+  if (resetMs <= nowMs) return { kind: "unknown" };
+  const used = usedPercent(w);
+  if (used != null && used >= 100) return { kind: "reached" };
+  if (w.runsOutAt) {
+    const runsOutMs = Date.parse(w.runsOutAt);
+    if (Number.isFinite(runsOutMs) && (!Number.isFinite(resetMs) || runsOutMs < resetMs)) {
+      return { kind: "runsOut", at: w.runsOutAt };
+    }
+  }
+  const durMs = 1000 * (w.durationSeconds || 0);
+  const refMs = Date.parse(forecastAt);
+  const elapsedMs = refMs - (resetMs - durMs);
+  const minElapsedMs = Math.max(60000, Math.min(0.01 * durMs, 3600000));
+  if (
+    used == null ||
+    !Number.isFinite(used) ||
+    used < 0 ||
+    !Number.isFinite(elapsedMs) ||
+    refMs >= resetMs ||
+    elapsedMs < minElapsedMs
+  ) {
+    return { kind: "unknown" };
+  }
+  const projected = (used / elapsedMs) * durMs;
+  if (projected > 100) {
+    return { kind: "runsOut", at: new Date(refMs + ((100 - used) / used) * elapsedMs).toISOString() };
+  }
+  return { kind: projected >= 90 ? "tight" : "onTrack" };
+}
+
+function windowTone(w) {
+  if (w.tone) return w.tone;
+  const used = usedPercent(w);
+  if (used == null) return "default";
+  if (used > 90) return "danger";
+  if (used >= 70) return "warning";
+  return "default";
+}
+
+function resolveTone(w, forecastAt, nowMs) {
+  const pace = usagePace(w, forecastAt, nowMs);
+  if (pace.kind === "reached" || pace.kind === "runsOut") return "danger";
+  if (pace.kind === "tight") return "warning";
+  if (pace.kind === "onTrack") return "default";
+  return windowTone(w);
+}
+
 function iconSrc(svg) {
   if (!svg || !svg.startsWith("<svg")) return null;
   const colored = svg.replace(/currentColor/g, "#d4d7de");
@@ -345,6 +401,7 @@ function render(doc) {
       card.append(el("div", "note", T.unavail(a.problem)));
     }
 
+    const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
     for (const w of a.windows || []) {
       const rem = w.remainingPct != null
         ? Math.max(0, Math.min(100, w.remainingPct))
@@ -355,7 +412,8 @@ function render(doc) {
       top.append(el("span", "row-pct", T.pctLeft(Math.round(rem))));
 
       const bar = el("div", "bar");
-      const fill = el("i", w.tone === "danger" || w.tone === "warning" ? w.tone : "");
+      const tone = resolveTone(w, forecastAt, now);
+      const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
       fill.style.width = rem + "%";
       bar.append(fill);
 

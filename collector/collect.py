@@ -63,8 +63,22 @@ def sanitize(raw):
             "status": rep.get("status"),
             "problem": (rep.get("problem") or {}).get("kind"),
             "fetchedAt": a.get("fetchedAt"),
+            "successfulAt": a.get("successfulAt"),
+            "observedAt": rep.get("observedAt"),
             "windows": [
-                {k: w.get(k) for k in ("id", "label", "usedPct", "remainingPct", "resetsAt", "tone")}
+                {
+                    k: w.get(k)
+                    for k in (
+                        "id",
+                        "label",
+                        "usedPct",
+                        "remainingPct",
+                        "resetsAt",
+                        "durationSeconds",
+                        "runsOutAt",
+                        "tone",
+                    )
+                }
                 for w in rep.get("windows") or []
             ],
             "balances": [
