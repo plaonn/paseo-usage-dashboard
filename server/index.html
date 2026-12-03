@@ -173,6 +173,8 @@ const T = IS_KO ? {
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
   resetSoon: "곧 재설정",
   limitReached: "한도에 도달함",
+  mayHaveRunOut: "한도를 소진했을 수 있음",
+  runsOutAt: s => s + "에 한도에 도달",
   resetIn: (d, h, m) => d > 0
     ? (h > 0 ? d + "일 " + h + "시간 후 재설정" : d + "일 후 재설정")
     : h > 0
@@ -203,6 +205,8 @@ const T = IS_KO ? {
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
   resetSoon: "Resetting soon",
   limitReached: "Limit reached",
+  mayHaveRunOut: "May have run out",
+  runsOutAt: s => "runs out " + s,
   resetIn: (d, h, m) => d > 0
     ? (h > 0 ? "Resets in " + d + "d " + h + "h" : "Resets in " + d + "d")
     : h > 0
@@ -236,11 +240,25 @@ const ago = ms => {
   return T.hrsAgo(Math.round(m / 60));
 };
 
-function fmtReset(iso, reached) {
+function fmtPace(pace, nowMs, tr) {
+  if (!pace) return null;
+  if (pace.kind === "reached") return tr.limitReached;
+  if (pace.kind === "runsOut") {
+    const atMs = Date.parse(pace.at || "");
+    if (!Number.isFinite(atMs)) return null;
+    if (atMs <= nowMs) return tr.mayHaveRunOut;
+    const t = new Date(atMs);
+    const days = Math.floor(Math.round((atMs - nowMs) / 60000) / 1440);
+    return tr.runsOutAt(tr.absTime(t, days));
+  }
+  return null;
+}
+
+function fmtReset(iso, reached, pace, nowMs = Date.now()) {
   const parts = [];
   if (iso) {
     const t = new Date(iso);
-    const ms = t - Date.now();
+    const ms = t - nowMs;
     if (!isNaN(ms)) {
       if (ms <= 0) {
         parts.push(T.resetSoon);
@@ -254,7 +272,12 @@ function fmtReset(iso, reached) {
       }
     }
   }
-  if (reached) parts.push(T.limitReached);
+  const paceLabel = fmtPace(pace, nowMs, T);
+  if (paceLabel) {
+    parts.push(paceLabel);
+  } else if (reached) {
+    parts.push(T.limitReached);
+  }
   return parts.join(" · ");
 }
 
@@ -306,11 +329,11 @@ function windowTone(w) {
   return "default";
 }
 
-function resolveTone(w, forecastAt, nowMs) {
-  const pace = usagePace(w, forecastAt, nowMs);
-  if (pace.kind === "reached" || pace.kind === "runsOut") return "danger";
-  if (pace.kind === "tight") return "warning";
-  if (pace.kind === "onTrack") return "default";
+function resolveTone(w, forecastAt, nowMs, pace) {
+  const p = pace || usagePace(w, forecastAt, nowMs);
+  if (p.kind === "reached" || p.kind === "runsOut") return "danger";
+  if (p.kind === "tight") return "warning";
+  if (p.kind === "onTrack") return "default";
   return windowTone(w);
 }
 
@@ -412,13 +435,14 @@ function render(doc) {
       top.append(el("span", "row-pct", T.pctLeft(Math.round(rem))));
 
       const bar = el("div", "bar");
-      const tone = resolveTone(w, forecastAt, now);
+      const pace = usagePace(w, forecastAt, now);
+      const tone = resolveTone(w, forecastAt, now, pace);
       const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
       fill.style.width = rem + "%";
       bar.append(fill);
 
       row.append(top, bar);
-      const subText = fmtReset(w.resetsAt, rem <= 0);
+      const subText = fmtReset(w.resetsAt, rem <= 0, pace, now);
       if (subText) row.append(el("div", "sub", subText));
       card.append(row);
     }

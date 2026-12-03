@@ -19,13 +19,16 @@ def extract_tone_helpers():
     with open(INDEX_HTML, encoding="utf-8") as f:
         html = f.read()
     m = re.search(
-        r"(function usedPercent\(w\).*?function resolveTone\(w, forecastAt, nowMs\) \{.*?\n\})",
+        r"(function usedPercent\(w\).*?function resolveTone\(w, forecastAt, nowMs, pace\) \{.*?\n\})",
         html,
         re.S,
     )
     if not m:
         raise AssertionError("Could not find tone helper functions in server/index.html")
-    return m.group(1), html
+    m_pace = re.search(r"(function fmtPace\(pace, nowMs, tr\) \{.*?\n\})", html, re.S)
+    if not m_pace:
+        raise AssertionError("Could not find fmtPace in server/index.html")
+    return m.group(1) + "\n" + m_pace.group(1), html
 
 
 class TestCollectorSanitize(unittest.TestCase):
@@ -235,6 +238,47 @@ class TestPaseoToneAndPalette(unittest.TestCase):
         for row in json.loads(proc.stdout):
             with self.subTest(case=row["name"]):
                 self.assertEqual(row["got"], row["want"])
+
+    def test_fmt_pace_labels(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        helpers, _ = extract_tone_helpers()
+        script = helpers + """
+const trKo = {
+  limitReached: "한도에 도달함",
+  mayHaveRunOut: "한도를 소진했을 수 있음",
+  runsOutAt: s => s + "에 한도에 도달",
+  absTime: (t, days) => "T+" + days + "d",
+};
+const trEn = {
+  limitReached: "Limit reached",
+  mayHaveRunOut: "May have run out",
+  runsOutAt: s => "runs out " + s,
+  absTime: (t, days) => "T+" + days + "d",
+};
+const now = Date.parse("2026-12-03T12:18:30.000Z");
+console.log(JSON.stringify({
+  koFuture: fmtPace({kind: "runsOut", at: "2026-12-05T12:18:30.000Z"}, now, trKo),
+  enFuture: fmtPace({kind: "runsOut", at: "2026-12-05T12:18:30.000Z"}, now, trEn),
+  koPast: fmtPace({kind: "runsOut", at: "2026-12-03T12:00:00.000Z"}, now, trKo),
+  enPast: fmtPace({kind: "runsOut", at: "2026-12-03T12:00:00.000Z"}, now, trEn),
+  reached: fmtPace({kind: "reached"}, now, trKo),
+  tight: fmtPace({kind: "tight"}, now, trKo),
+  onTrack: fmtPace({kind: "onTrack"}, now, trKo),
+  unknown: fmtPace({kind: "unknown"}, now, trKo),
+}));
+"""
+        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+        got = json.loads(proc.stdout)
+        self.assertEqual(got["koFuture"], "T+2d에 한도에 도달")
+        self.assertEqual(got["enFuture"], "runs out T+2d")
+        self.assertEqual(got["koPast"], "한도를 소진했을 수 있음")
+        self.assertEqual(got["enPast"], "May have run out")
+        self.assertEqual(got["reached"], "한도에 도달함")
+        self.assertIsNone(got["tight"])
+        self.assertIsNone(got["onTrack"])
+        self.assertIsNone(got["unknown"])
 
 
 if __name__ == "__main__":
