@@ -28,7 +28,10 @@ def extract_tone_helpers():
     m_pace = re.search(r"(function fmtPace\(pace, nowMs, tr\) \{.*?\n\})", html, re.S)
     if not m_pace:
         raise AssertionError("Could not find fmtPace in server/index.html")
-    return m.group(1) + "\n" + m_pace.group(1), html
+    m_upd = re.search(r"(const ago = \(ms, tr = T\) => \{.*?function fmtUpdatedTooltip\(iso, nowMs, tr\) \{.*?\n\})", html, re.S)
+    if not m_upd:
+        raise AssertionError("Could not find updated-time helpers in server/index.html")
+    return m.group(1) + "\n" + m_pace.group(1) + "\n" + m_upd.group(1), html
 
 
 class TestCollectorSanitize(unittest.TestCase):
@@ -279,6 +282,53 @@ console.log(JSON.stringify({
         self.assertIsNone(got["tight"])
         self.assertIsNone(got["onTrack"])
         self.assertIsNone(got["unknown"])
+
+    def test_per_card_updated_helpers_and_header_decoupling(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        helpers, html = extract_tone_helpers()
+        self.assertIn(".card-updated {", html)
+        self.assertIn("body.editing .card-updated { display: none; }", html)
+        self.assertNotIn("Math.min(pushTs, ...fetchedTimes)", html)
+        script = "const T = {};\n" + helpers + """
+const trKo = {
+  justNow: "방금",
+  minsAgo: m => m + "분 전",
+  hrsAgo: h => h + "시간 전",
+  daysAgo: d => d + "일 전",
+  absTime: (t, days) => "D" + days,
+};
+const now = Date.parse("2026-12-08T02:45:00.000Z");
+console.log(JSON.stringify({
+  availPreferSucc: accountUpdatedAt({status: "available", fetchedAt: "2026-12-08T02:40:00Z", successfulAt: "2026-12-08T02:41:00Z"}),
+  availFallbackFetch: accountUpdatedAt({status: "available", fetchedAt: "2026-12-08T02:40:00Z", successfulAt: null}),
+  unavailWithSucc: accountUpdatedAt({status: "unavailable", fetchedAt: "2026-12-08T02:40:00Z", successfulAt: "2026-12-08T01:00:00Z"}),
+  unavailNoSucc: accountUpdatedAt({status: "unavailable", fetchedAt: "2026-12-08T02:40:00Z", successfulAt: null}),
+  agoSkew: ago(-5000, trKo),
+  agoJustNow: ago(20000, trKo),
+  agoMins: ago(5 * 60000, trKo),
+  agoHrs: ago(3 * 3600000, trKo),
+  agoDays: ago(48 * 3600000, trKo),
+  tipSameDay: fmtUpdatedTooltip("2026-12-08T02:40:00.000Z", now, trKo),
+  tipPrevDay: fmtUpdatedTooltip("2026-12-07T02:40:00.000Z", now, trKo),
+  tipInvalid: fmtUpdatedTooltip(null, now, trKo),
+}));
+"""
+        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+        got = json.loads(proc.stdout)
+        self.assertEqual(got["availPreferSucc"], "2026-12-08T02:41:00Z")
+        self.assertEqual(got["availFallbackFetch"], "2026-12-08T02:40:00Z")
+        self.assertEqual(got["unavailWithSucc"], "2026-12-08T01:00:00Z")
+        self.assertIsNone(got["unavailNoSucc"])
+        self.assertEqual(got["agoSkew"], "방금")
+        self.assertEqual(got["agoJustNow"], "방금")
+        self.assertEqual(got["agoMins"], "5분 전")
+        self.assertEqual(got["agoHrs"], "3시간 전")
+        self.assertEqual(got["agoDays"], "2일 전")
+        self.assertEqual(got["tipSameDay"], "D0")
+        self.assertEqual(got["tipPrevDay"], "D1")
+        self.assertIsNone(got["tipInvalid"])
 
 
 if __name__ == "__main__":

@@ -85,6 +85,13 @@
     border-radius: 999px;
     white-space: nowrap;
   }
+  .card-updated {
+    color: var(--dim);
+    font-size: 12px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  body.editing .card-updated { display: none; }
   .reorder { display: none; gap: 4px; }
   body.editing .reorder { display: flex; }
   .move {
@@ -168,6 +175,7 @@ const T = IS_KO ? {
   justNow: "방금",
   minsAgo: m => m + "분 전",
   hrsAgo: h => h + "시간 전",
+  daysAgo: d => d + "일 전",
   pctLeft: p => p + "% 남음",
   balLeft: v => v + " 남음",
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
@@ -200,6 +208,7 @@ const T = IS_KO ? {
   justNow: "just now",
   minsAgo: m => m + "m ago",
   hrsAgo: h => h + "h ago",
+  daysAgo: d => d + "d ago",
   pctLeft: p => p + "% left",
   balLeft: v => v + " left",
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
@@ -233,12 +242,29 @@ const el = (t, c, x) => {
   return e;
 };
 
-const ago = ms => {
-  const m = Math.round(ms / 60000);
-  if (m < 1) return T.justNow;
-  if (m < 60) return T.minsAgo(m);
-  return T.hrsAgo(Math.round(m / 60));
+const ago = (ms, tr = T) => {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 1) return tr.justNow;
+  if (m < 60) return tr.minsAgo(m);
+  const h = Math.round(m / 60);
+  if (h < 24) return tr.hrsAgo(h);
+  return tr.daysAgo(Math.round(h / 24));
 };
+
+function accountUpdatedAt(a) {
+  if (!a) return null;
+  if (a.status === "available") return a.successfulAt || a.fetchedAt || null;
+  return a.successfulAt || null;
+}
+
+function fmtUpdatedTooltip(iso, nowMs, tr) {
+  const ts = Date.parse(iso || "");
+  if (!Number.isFinite(ts)) return null;
+  const t = new Date(ts);
+  const sameDay = t.toDateString() === new Date(nowMs).toDateString();
+  const days = sameDay ? 0 : Math.max(1, Math.floor(Math.abs(nowMs - ts) / 86400000));
+  return tr.absTime(t, days);
+}
 
 function fmtPace(pace, nowMs, tr) {
   if (!pace) return null;
@@ -378,13 +404,9 @@ function render(doc) {
   lastDoc = doc;
   const now = Date.now();
   const pushTs = Date.parse(doc.generatedAt);
-  const fetchedTimes = (doc.accounts || [])
-    .map(a => Date.parse(a.fetchedAt))
-    .filter(t => Number.isFinite(t));
-  const dataTs = fetchedTimes.length ? Math.min(pushTs, ...fetchedTimes) : pushTs;
-  const pushAge = now - pushTs;
+  const pushAge = Number.isFinite(pushTs) ? now - pushTs : NaN;
   const meta = document.getElementById("meta");
-  meta.textContent = T.updated(ago(now - dataTs));
+  meta.textContent = Number.isFinite(pushAge) ? T.updated(ago(pushAge)) : T.loadErr;
   meta.className = pushAge > STALE_MIN * 60000 ? "stale" : "";
   if (pushAge > STALE_MIN * 60000) meta.textContent += T.stale;
 
@@ -417,7 +439,16 @@ function render(doc) {
     dn.onclick = () => moveCard(idx, 1);
     controls.append(up, dn);
 
-    head.append(title, controls);
+    const updatedAt = accountUpdatedAt(a);
+    const updatedMs = Date.parse(updatedAt || "");
+    if (Number.isFinite(updatedMs)) {
+      const updated = el("span", "card-updated", ago(now - updatedMs));
+      const abs = fmtUpdatedTooltip(updatedAt, now, T);
+      if (abs) updated.title = T.updated(abs);
+      head.append(title, updated, controls);
+    } else {
+      head.append(title, controls);
+    }
     card.append(head);
 
     if (a.status !== "available") {
