@@ -457,23 +457,24 @@ function render(doc) {
 
     const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
     for (const w of a.windows || []) {
-      const rem = w.remainingPct != null
-        ? Math.max(0, Math.min(100, w.remainingPct))
-        : Math.max(0, Math.min(100, 100 - (w.usedPct || 0)));
+      const remaining = w.remainingPct ?? (w.usedPct == null ? null : 100 - w.usedPct);
+      const rem = remaining == null ? null : Math.max(0, Math.min(100, remaining));
       const row = el("div", "row");
       const top = el("div", "row-top");
       top.append(el("span", "row-label", w.label || w.id));
-      top.append(el("span", "row-pct", T.pctLeft(Math.round(rem))));
+      top.append(el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem))));
 
       const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
-      const tone = resolveTone(w, forecastAt, now, pace);
-      const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
-      fill.style.width = rem + "%";
-      bar.append(fill);
+      if (rem != null) {
+        const tone = resolveTone(w, forecastAt, now, pace);
+        const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
+        fill.style.width = rem + "%";
+        bar.append(fill);
+      }
 
       row.append(top, bar);
-      const subText = fmtReset(w.resetsAt, rem <= 0, pace, now);
+      const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) row.append(el("div", "sub", subText));
       card.append(row);
     }

@@ -77,6 +77,55 @@ class TestCollectorSanitize(unittest.TestCase):
 
 
 class TestPaseoToneAndPalette(unittest.TestCase):
+    def test_render_preserves_missing_usage_and_numeric_zero(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        _, html = extract_tone_helpers()
+        script = """
+const navigator = {language: "ko"};
+const localStorage = {getItem: () => null};
+const fetch = () => new Promise(() => {});
+const setInterval = () => {};
+function element() {
+  return {
+    children: [], style: {},
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren() { this.children = []; },
+  };
+}
+const elements = new Map();
+const document = {
+  documentElement: {}, createElement: element, addEventListener() {},
+  getElementById(id) {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  },
+};
+""" + html.split("<script>", 1)[1].split("</script>", 1)[0] + """
+render({accounts: [{status: "available", windows: [
+  {label: "Disabled", usedPct: null, remainingPct: null},
+  {label: "Missing"},
+  {label: "Exhausted", remainingPct: 0},
+  {label: "Unused", usedPct: 0},
+  {label: "Active", usedPct: 25},
+]}]});
+const rows = elements.get("app").children[0].children.filter(el => el.className === "row");
+console.log(JSON.stringify(rows.map(row => [
+  row.children[0].children[1].textContent,
+  row.children[1].children[0]?.style.width ?? null,
+  row.children[2]?.textContent ?? null,
+])));
+"""
+        proc = subprocess.run([node, "-"], input=script, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(proc.stdout), [
+            ["—", None, None],
+            ["—", None, None],
+            ["0% 남음", "0%", "한도에 도달함"],
+            ["100% 남음", "100%", None],
+            ["75% 남음", "75%", None],
+        ])
+
     def test_palette_matches_paseo_dark_theme(self):
         _, html = extract_tone_helpers()
         self.assertIn("--ok: #6cb17b;", html)
