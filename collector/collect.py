@@ -24,7 +24,9 @@ ACTIVITY_VERSION = 1
 ACTIVITY_SAMPLE_SEC = 60          # local `paseo ls` cadence, independent of usage heartbeat
 DELTA_WINDOW_SEC = 15 * 60        # comparison span
 DELTA_TOLERANCE_SEC = 5 * 60      # baseline must be observed within 15m +/- 5m ago
-FRESH_SEC = 10 * 60               # latest observation must be this recent
+FRESH_SEC = 10 * 60               # quota delta: latest observation (5-min provider cache) must be this recent
+RUNNING_FRESH_SEC = 180           # BG count: ~60s cadence, so >~3 missed polls is no longer live
+FUTURE_SKEW_SEC = 60              # timestamps further in the future are rejected
 RESET_TOLERANCE_SEC = 120         # resetsAt jitter still counts as the same accounting window
 MAX_SAMPLES = 120                 # per pool/window, minute buckets (~2h)
 MAX_SAMPLE_AGE_SEC = 3 * 3600
@@ -129,42 +131,80 @@ def pool_ref(raw_id):
     return hashlib.sha256(("paseo-usage-pool:" + str(raw_id)).encode()).hexdigest()[:16]
 
 
-def count_running(agents, raw_accounts, sanitized):
-    """Map running agents to pools by exact provider == sourceId.
+def classify_background(agent, workspace_bg):
+    """True = BG, False = FG, None = unknown.
 
-    Returns {sanitized_key: int|None}. None means unavailable (listing failed or the
-    provider has several pools so the mapping would be a guess); 0 is a real zero.
+    Paseo's native JSON has two separate signals: the agent-level `background`
+    flag and the workspace-level `background` flag from `workspace ls`. An agent
+    is BG if either is true. It is FG only when the agent flag is an explicit
+    false *and* its workspace is listed with an explicit false. `backgroundWork`
+    is unrelated (agent work state) and is deliberately ignored.
+    """
+    flag = agent.get("background")
+    if flag is True:
+        return True
+    if flag is not False:
+        return None
+    ws = agent.get("workspaceId")
+    if not isinstance(ws, str) or ws not in workspace_bg:
+        return None
+    return workspace_bg[ws]
+
+
+def count_running(snapshot, raw_accounts, sanitized):
+    """Count running BG agents per pool by exact provider == sourceId.
+
+    Returns {sanitized_key: int|None}. None means unavailable: listing failed, the
+    provider has several pools (mapping would be a guess), or a running agent of that
+    provider cannot be classified BG/FG. 0 is a real zero. Running FG agents are ignored.
     """
     per_source = {}
     for a in sanitized:
         per_source[a["source"]] = per_source.get(a["source"], 0) + 1
-    if agents is None:
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("agents"), list) \
+            or not isinstance(snapshot.get("workspaces"), list):
         return {a["key"]: None for a in sanitized}
-    running = {}
-    for ag in agents:
+    workspace_bg = {}
+    for w in snapshot["workspaces"]:
+        if isinstance(w, dict) and isinstance(w.get("workspaceId"), str) and isinstance(w.get("background"), bool):
+            workspace_bg[w["workspaceId"]] = w["background"]
+    bg, unknown = {}, set()
+    for ag in snapshot["agents"]:
         if not isinstance(ag, dict) or ag.get("status") != "running":
             continue
         prov = str(ag.get("provider") or "").split("/", 1)[0]
-        running[prov] = running.get(prov, 0) + 1
-    return {
-        a["key"]: (running.get(a["source"], 0) if per_source[a["source"]] == 1 else None)
-        for a in sanitized
-    }
+        kind = classify_background(ag, workspace_bg)
+        if kind is None:
+            unknown.add(prov)
+        elif kind:
+            bg[prov] = bg.get(prov, 0) + 1
+    out = {}
+    for a in sanitized:
+        src = a["source"]
+        out[a["key"]] = None if per_source[src] != 1 or src in unknown else bg.get(src, 0)
+    return out
 
 
-def list_agents(paseo_bin):
-    """Read-only local daemon listing. Returns list or None when unavailable."""
+def _paseo_json(paseo_bin, args):
     try:
-        p = subprocess.run(
-            [paseo_bin, "ls", "--global", "--background", "--json"],
-            capture_output=True, text=True, timeout=30,
-        )
+        p = subprocess.run([paseo_bin, *args], capture_output=True, text=True, timeout=30)
         if p.returncode != 0:
             return None
         data = json.loads(p.stdout)
         return data if isinstance(data, list) else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def list_agents(paseo_bin):
+    """Read-only local daemon listing of agents and workspaces. None when unavailable."""
+    agents = _paseo_json(paseo_bin, ["ls", "--global", "--background", "--json"])
+    if agents is None:
+        return None
+    workspaces = _paseo_json(paseo_bin, ["workspace", "ls", "--background", "--json"])
+    if workspaces is None:
+        return None
+    return {"agents": agents, "workspaces": workspaces}
 
 
 def record_samples(state, raw_accounts, sanitized, now):
@@ -183,7 +223,7 @@ def record_samples(state, raw_accounts, sanitized, now):
         if acct.get("status") != "available":
             continue
         obs = parse_iso(acct.get("observedAt") or acct.get("successfulAt"))
-        if obs is None or obs > now + 60:
+        if obs is None or obs > now + FUTURE_SKEW_SEC:
             continue
         for w in acct.get("windows") or []:
             used = w.get("usedPct")
@@ -208,12 +248,23 @@ def record_samples(state, raw_accounts, sanitized, now):
     return refs
 
 
-def window_delta(series, now):
-    """Return (delta_pp|None, status). Status: ok, stale, noBaseline, reset."""
+def window_delta(series, now, current=None):
+    """Return (delta_pp|None, status). Status: ok, stale, noBaseline, reset, unavailable.
+
+    `current` is (observation_bucket, resetsAt) for the window being rendered now; the
+    latest sample must be that exact observation, otherwise an old delta would be shown
+    as current.
+    """
+    if current is None:
+        return None, "unavailable"
     if not series:
         return None, "noBaseline"
     latest = series[-1]
-    if now - latest["t"] > FRESH_SEC:
+    if latest["t"] != current[0]:
+        return None, "stale"
+    if latest["r"] is None or current[1] is None or abs(latest["r"] - current[1]) > RESET_TOLERANCE_SEC:
+        return None, "reset"
+    if not (-FUTURE_SKEW_SEC <= now - latest["t"] <= FRESH_SEC):
         return None, "stale"
     target = latest["t"] - DELTA_WINDOW_SEC
     cands = [x for x in series[:-1] if abs(x["t"] - target) <= DELTA_TOLERANCE_SEC]
@@ -231,9 +282,13 @@ def build_activity(state, refs, running, sanitized, now, sampled_at):
     """Attach only derived, aggregate fields to each sanitized account."""
     for acct in sanitized:
         series = state.get("pools", {}).get(refs.get(acct["key"]), {})
+        obs = parse_iso(acct.get("observedAt") or acct.get("successfulAt"))
         deltas = []
         for w in acct.get("windows") or []:
-            d, st = window_delta(series.get(str(w.get("id"))), now)
+            cur = None
+            if acct.get("status") == "available" and obs is not None and obs <= now + FUTURE_SKEW_SEC:
+                cur = (int(obs // 60) * 60, parse_iso(w.get("resetsAt")))
+            d, st = window_delta(series.get(str(w.get("id"))), now, cur)
             deltas.append({"id": w.get("id"), "delta15m": d, "status": st})
         acct["activity"] = {
             "running": running.get(acct["key"]),
@@ -250,7 +305,7 @@ def collect_activity(cfg, paseo_bin, raw_accounts, sanitized, now, agents_fn=lis
     state = load_json(path) or {}
     cadence = int(cfg.get("activitySampleSeconds", ACTIVITY_SAMPLE_SEC))
     last = state.get("running") or {}
-    if last.get("at") and now - last["at"] < cadence and now >= last["at"]:
+    if last.get("at") and 0 <= now - last["at"] < cadence:
         running, sampled_at = last.get("counts") or {}, last["at"]
     else:
         agents = agents_fn(paseo_bin)
@@ -259,7 +314,7 @@ def collect_activity(cfg, paseo_bin, raw_accounts, sanitized, now, agents_fn=lis
         if agents is not None:
             state["running"] = {"at": now, "counts": running}
     refs = record_samples(state, raw_accounts, sanitized, now)
-    if sampled_at is None or now - sampled_at > FRESH_SEC:
+    if sampled_at is None or not (-FUTURE_SKEW_SEC <= now - sampled_at <= RUNNING_FRESH_SEC):
         running = {a["key"]: None for a in sanitized}
     meta = build_activity(state, refs, running, sanitized, now, sampled_at)
     try:
@@ -314,7 +369,12 @@ def main():
     raw = json.loads(p.stdout)
     accounts = sanitize(raw)
     activity = collect_activity(cfg, paseo_bin, raw, accounts, time.time())
-    digest = hashlib.sha256(json.dumps(accounts, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+    # Digest covers top-level activity too: disabling it changes the digest so the next
+    # run republishes without activity instead of waiting for the heartbeat, and the
+    # minute `sampledAt` keeps the BG running count's freshness current (~60s cadence).
+    digest = hashlib.sha256(
+        json.dumps({"accounts": accounts, "activity": activity}, separators=(",", ":"), sort_keys=True).encode()
+    ).hexdigest()
     now = time.time()
     state_path = os.path.expanduser(cfg.get("stateFile") or DEFAULT_STATE)
     heartbeat = int(cfg.get("heartbeatSeconds", HEARTBEAT_SEC))

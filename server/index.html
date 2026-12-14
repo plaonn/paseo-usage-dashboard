@@ -187,7 +187,9 @@
 const STALE_MIN = 20;
 const ORDER_KEY = "paseo-usage-order";
 const MODE_KEY = "paseo-usage-mode";
-const ACTIVITY_FRESH_MIN = 10;
+const RUNNING_FRESH_MS = 180000;   // BG count: ~60s collector; stale after ~2-3 missed polls
+const DELTA_FRESH_MS = 600000;     // quota delta: 5-min provider cache
+const FUTURE_SKEW_MS = 60000;
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
 let lastDoc = null;
 
@@ -198,9 +200,9 @@ const T = IS_KO ? {
   loadErr: "데이터를 불러오지 못함",
   order: "순서",
   modeActivity: "활동",
-  running: n => "실행 중 " + n,
-  runningNA: "실행 중 —",
-  runningNATip: "실행 수를 확인할 수 없음",
+  running: n => "BG " + n + "개",
+  runningNA: "BG —",
+  runningNATip: "실행 중인 BG 수를 확인할 수 없음",
   delta: (v, m) => m + "분 " + v + "%p",
   deltaNA: m => m + "분 비교 불가",
   activityMissing: "활동 데이터 없음",
@@ -238,9 +240,9 @@ const T = IS_KO ? {
   loadErr: "Failed to load usage data",
   order: "Order",
   modeActivity: "Activity",
-  running: n => n + " running",
-  runningNA: "— running",
-  runningNATip: "Running count unavailable",
+  running: n => "BG " + n,
+  runningNA: "BG —",
+  runningNATip: "Running BG count unavailable",
   delta: (v, m) => m + "m " + v + "pp",
   deltaNA: m => m + "m n/a",
   activityMissing: "Activity data unavailable",
@@ -288,13 +290,18 @@ function saveMode(m) {
 
 let viewMode = loadMode();
 
+function isFresh(iso, nowMs, maxAgeMs) {
+  const ts = Date.parse(iso || "");
+  if (!Number.isFinite(ts)) return false;
+  const age = nowMs - ts;
+  return age >= -FUTURE_SKEW_MS && age <= maxAgeMs;
+}
+
 function activityState(doc, nowMs) {
   const act = doc && doc.activity;
-  if (!act || typeof act !== "object") return { ok: false, minutes: 15 };
+  if (!act || typeof act !== "object") return { present: false, ok: false, minutes: 15 };
   const minutes = Number.isFinite(act.deltaMinutes) ? act.deltaMinutes : 15;
-  const ts = Date.parse(act.sampledAt || "");
-  const fresh = Number.isFinite(ts) && nowMs - ts <= ACTIVITY_FRESH_MIN * 60000;
-  return { ok: fresh, minutes };
+  return { present: true, ok: isFresh(act.sampledAt, nowMs, RUNNING_FRESH_MS), minutes, nowMs };
 }
 
 function fmtRunning(a, st, tr) {
@@ -304,7 +311,10 @@ function fmtRunning(a, st, tr) {
 }
 
 function fmtDelta(a, w, st, tr) {
-  const list = (st.ok && a.activity && Array.isArray(a.activity.windows)) ? a.activity.windows : [];
+  // Delta freshness is independent of the BG count: it follows the card's own observation.
+  const current = st.present && a.status === "available" &&
+    isFresh(a.observedAt || a.successfulAt, st.nowMs, DELTA_FRESH_MS);
+  const list = (current && a.activity && Array.isArray(a.activity.windows)) ? a.activity.windows : [];
   const d = list.find(x => x && x.id === w.id);
   if (d && d.status === "ok" && typeof d.delta15m === "number" && Number.isFinite(d.delta15m)) {
     const v = d.delta15m;
@@ -504,7 +514,7 @@ function render(doc) {
   const activityOn = viewMode === "activity";
   const actSt = activityState(doc, now);
   syncModeButtons();
-  if (activityOn && !actSt.ok) meta.textContent += " · " + T.activityMissing;
+  if (activityOn && !actSt.present) meta.textContent += " · " + T.activityMissing;
 
   list.forEach((a, idx) => {
     const card = el("div", "card");

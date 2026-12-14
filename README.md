@@ -89,12 +89,12 @@ examples/
 
 ## Activity Mode
 
-The header toggle `Paseo | Activity` (remembered per browser) switches from the default view to an aggregate activity view: each card shows how many local Paseo agents are currently **running** on that provider, and each quota window shows the percentage-point change over the last 15 minutes.
+The header toggle `Paseo | Activity` (remembered per browser) switches from the default view to an aggregate activity view: each card shows how many local Paseo **background (BG)** agents are currently running on that provider (`BG n`), and each quota window shows the percentage-point change over the last 15 minutes.
 
-- Running counts come from a read-only `paseo ls --global --background --json` against the local daemon, sampled at most every `activitySampleSeconds` (default 60). Only `status == "running"` counts, and only when the agent provider exactly matches the pool's provider. If a provider has several pools, the count is shown as unavailable instead of guessed.
-- The 15-minute delta reuses the usage the collector already reads (no extra provider calls, no `--refresh`). Minute samples are kept locally in `~/.config/paseo-usage/activity_samples.json` (mode 600, about 2 hours, keyed by an opaque hash). A delta is shown only when the latest observation is fresh, a baseline exists about 15 minutes earlier, and both are in the same accounting window; otherwise it says unavailable, never zero.
+- BG counts come from read-only `paseo ls --global --background --json` and `paseo workspace ls --background --json` against the local daemon, sampled at most every `activitySampleSeconds` (default 60). An agent counts when its status is `running`, its provider exactly matches the pool's, and either its own `background` flag or its workspace's `background` flag is true. Foreground agents are ignored (`backgroundWork` is not used). If a running agent can't be classified, the listing fails, or a provider has several pools, the count is unavailable instead of guessed. It stops being shown as live once the sample is about 3 minutes old.
+- The 15-minute delta reuses the usage the collector already reads (no extra provider calls, no `--refresh`). Minute samples are kept locally in `~/.config/paseo-usage/activity_samples.json` (mode 600, about 2 hours, keyed by an opaque hash). A delta is shown only when the provider is currently available, the card's own observation is fresh (within 10 minutes, matching the 5-minute provider cache) and is the latest sample, a baseline exists about 15 minutes earlier, and both are in the same accounting window; otherwise it says unavailable, never zero.
 - Only derived values are published: `accounts[].activity = {running, windows: [{id, delta15m, status}]}` and a top-level `activity = {version, sampledAt (minute), deltaMinutes}`. No agent names, IDs, projects, workspaces or raw history. Older snapshots without these fields still render.
-- Disable with `"activity": false` in `config.json`.
+- Disable with `"activity": false` in `config.json`; the next collector run republishes without activity fields. While enabled, the minute-level `sampledAt` changes each run, so the snapshot is rewritten about every minute (no extra provider calls).
 
 ## Environment Variables (`server/server.py`)
 
