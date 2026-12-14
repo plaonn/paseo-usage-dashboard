@@ -23,12 +23,12 @@ HEARTBEAT_SEC = 300
 ACTIVITY_VERSION = 1
 ACTIVITY_SAMPLE_SEC = 60          # local `paseo ls` cadence, independent of usage heartbeat
 DELTA_WINDOW_SEC = 15 * 60        # comparison span
-DELTA_TOLERANCE_SEC = 5 * 60      # baseline must be observed within 15m +/- 5m ago
+MAX_BRACKET_SEC = 10 * 60
 FRESH_SEC = 10 * 60               # quota delta: latest observation (5-min provider cache) must be this recent
 RUNNING_FRESH_SEC = 180           # BG count: ~60s cadence, so >~3 missed polls is no longer live
 FUTURE_SKEW_SEC = 60              # timestamps further in the future are rejected
 RESET_TOLERANCE_SEC = 120         # resetsAt jitter still counts as the same accounting window
-MAX_SAMPLES = 120                 # per pool/window, minute buckets (~2h)
+MAX_SAMPLES = 120                 # per pool/window, observations (~2h at one per minute)
 MAX_SAMPLE_AGE_SEC = 3 * 3600
 
 
@@ -207,8 +207,19 @@ def list_agents(paseo_bin):
     return {"agents": agents, "workspaces": workspaces}
 
 
+def observed_usage(w):
+    used = w.get("usedPct")
+    remaining = w.get("remainingPct")
+    if used is None and type(remaining) in (int, float):
+        used = 100 - remaining
+    return used if type(used) in (int, float) and 0 <= used <= 100 else None
+
+
 def record_samples(state, raw_accounts, sanitized, now):
-    """Store one genuinely observed sample per minute per pool/window (bounded)."""
+    """Keep distinct observations at provider precision, bounded by age and count."""
+    if not state.get("preciseTimes"):
+        state["pools"] = {}  # legacy minute buckets cannot establish exact baselines
+        state["preciseTimes"] = True
     pools = state.setdefault("pools", {})
     refs = {}
     ordered = sorted(
@@ -226,16 +237,13 @@ def record_samples(state, raw_accounts, sanitized, now):
         if obs is None or obs > now + FUTURE_SKEW_SEC:
             continue
         for w in acct.get("windows") or []:
-            used = w.get("usedPct")
-            if used is None and w.get("remainingPct") is not None:
-                used = 100 - w["remainingPct"]
-            if not isinstance(used, (int, float)) or not w.get("id"):
+            used = observed_usage(w)
+            if used is None or not w.get("id"):
                 continue
             series = pools.setdefault(ref, {}).setdefault(str(w["id"]), [])
-            bucket = int(obs // 60) * 60
-            if series and series[-1]["t"] >= bucket:
-                continue  # same observation (cache hit) or older: not a new sample
-            series.append({"t": bucket, "u": float(used), "r": parse_iso(w.get("resetsAt"))})
+            if series and series[-1]["t"] >= obs:
+                continue
+            series.append({"t": obs, "u": used, "r": parse_iso(w.get("resetsAt"))})
     for ref in list(pools):
         for wid in list(pools[ref]):
             s = [x for x in pools[ref][wid] if now - x["t"] <= MAX_SAMPLE_AGE_SEC][-MAX_SAMPLES:]
@@ -249,33 +257,41 @@ def record_samples(state, raw_accounts, sanitized, now):
 
 
 def window_delta(series, now, current=None):
-    """Return (delta_pp|None, status). Status: ok, stale, noBaseline, reset, unavailable.
-
-    `current` is (observation_bucket, resetsAt) for the window being rendered now; the
-    latest sample must be that exact observation, otherwise an old delta would be shown
-    as current.
-    """
+    """Compare the card observation with its exact or bracketed 15-minute baseline."""
     if current is None:
         return None, "unavailable"
     if not series:
         return None, "noBaseline"
     latest = series[-1]
-    if latest["t"] != current[0]:
+    if latest["t"] != current[0] or latest["u"] != current[2]:
         return None, "stale"
     if latest["r"] is None or current[1] is None or abs(latest["r"] - current[1]) > RESET_TOLERANCE_SEC:
         return None, "reset"
     if not (-FUTURE_SKEW_SEC <= now - latest["t"] <= FRESH_SEC):
         return None, "stale"
     target = latest["t"] - DELTA_WINDOW_SEC
-    cands = [x for x in series[:-1] if abs(x["t"] - target) <= DELTA_TOLERANCE_SEC]
-    if not cands:
+    start = next((i for i in reversed(range(len(series))) if series[i]["t"] <= target), None)
+    if start is None:
         return None, "noBaseline"
-    base = min(cands, key=lambda x: abs(x["t"] - target))
-    if latest["r"] is None or base["r"] is None or abs(latest["r"] - base["r"]) > RESET_TOLERANCE_SEC:
+    if current[1] <= now:
         return None, "reset"
-    if latest["u"] < base["u"]:
+    span = series[start:]
+    for sample in span:
+        if sample["r"] is None or sample["r"] <= now or abs(sample["r"] - latest["r"]) > RESET_TOLERANCE_SEC:
+            return None, "reset"
+        if type(sample["u"]) not in (int, float) or not 0 <= sample["u"] <= 100:
+            return None, "unavailable"
+    if any(a["t"] >= b["t"] or a["u"] > b["u"] for a, b in zip(span, span[1:])):
         return None, "reset"
-    return round(latest["u"] - base["u"], 1), "ok"
+    left, right = span[:2]
+    base = left["u"]
+    estimated = left["t"] != target
+    if estimated:
+        gap = right["t"] - left["t"]
+        if gap > MAX_BRACKET_SEC:
+            return None, "noBaseline"
+        base += (right["u"] - base) * ((target - left["t"]) / gap)
+    return round(latest["u"] - base, 6), "estimated" if estimated else "ok"
 
 
 def build_activity(state, refs, running, sanitized, now, sampled_at):
@@ -287,9 +303,12 @@ def build_activity(state, refs, running, sanitized, now, sampled_at):
         for w in acct.get("windows") or []:
             cur = None
             if acct.get("status") == "available" and obs is not None and obs <= now + FUTURE_SKEW_SEC:
-                cur = (int(obs // 60) * 60, parse_iso(w.get("resetsAt")))
+                cur = (obs, parse_iso(w.get("resetsAt")), observed_usage(w))
             d, st = window_delta(series.get(str(w.get("id"))), now, cur)
-            deltas.append({"id": w.get("id"), "delta15m": d, "status": st})
+            entry = {"id": w.get("id"), "delta15m": d, "status": st}
+            if st == "estimated":
+                entry.update(status="ok", estimated=True)
+            deltas.append(entry)
         acct["activity"] = {
             "running": running.get(acct["key"]),
             "windows": deltas,

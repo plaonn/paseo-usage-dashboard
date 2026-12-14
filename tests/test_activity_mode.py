@@ -142,6 +142,22 @@ class ActivityCollectorTests(unittest.TestCase):
         self.assertEqual(meta["deltaMinutes"], 15)
         self.assertEqual(meta["sampledAt"], iso(T0 + 15 * 60).replace(".000", ""))
 
+    def test_irregular_seconds_and_same_minute_updates(self):
+        for offset, used in [(0, 10), (40, 14), (910, 20)]:
+            t = T0 + offset
+            _, accounts = self.run_at([raw_account("claude", used, t)], t)
+        self.assertEqual(accounts["claude"]["activity"]["windows"][0],
+                         {"id": "five_hour", "status": "ok", "estimated": True, "delta15m": 9})
+
+    def test_bracket_limits_and_monotonicity(self):
+        def delta(points):
+            samples = [{"t": t, "u": u, "r": 5000} for t, u in points + [(1200, 30)]]
+            return collect.window_delta(samples, 1200, (1200, 5000, 30))
+        self.assertEqual(delta([(0, 10), (600, 20)]), (15, "estimated"))
+        self.assertEqual(delta([(0, 10), (601, 20)]), (None, "noBaseline"))
+        self.assertEqual(delta([(301, 10)]), (None, "noBaseline"))
+        self.assertEqual(delta([(300, 10), (600, 20), (700, 15)]), (None, "reset"))
+
     def test_cached_observation_is_not_a_new_sample_and_no_baseline(self):
         for i in range(16):  # provider cache: observedAt never changes
             _, acc = self.run_at([raw_account("claude", 10, T0)], T0 + i * 60)
@@ -270,7 +286,7 @@ DOC = """
 const acct = {key: "claude", name: "Claude", status: "available", observedAt: _iso(_now - 120000),
   activity: {running: 2, windows: [{id: "five_hour", delta15m: 3.25, status: "ok"},
                                    {id: "weekly", delta15m: null, status: "reset"}]},
-  windows: [{id: "five_hour", label: "Session", usedPct: 20}, {id: "weekly", label: "Weekly", usedPct: 10}]};
+  windows: [{id: "five_hour", label: "Session", resetsAt: _iso(_now + 3600000), usedPct: 20}, {id: "weekly", label: "Weekly", usedPct: 10}]};
 const docs = {
   fresh: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now - 60000), deltaMinutes: 15},
           accounts: [acct, {key: "codex", name: "Codex", status: "available", observedAt: _iso(_now),
@@ -285,7 +301,7 @@ const docs = {
   unavailable: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now), deltaMinutes: 15},
           accounts: [{...acct, status: "error"}]},
   legacy: {generatedAt: _iso(_now), accounts: [{key: "claude", name: "Claude", status: "available",
-          windows: [{id: "five_hour", label: "Session", usedPct: 20}]}]},
+          windows: [{id: "five_hour", label: "Session", resetsAt: _iso(_now + 3600000), usedPct: 20}]}]},
 };
 const flat = n => [n.textContent ?? "", ...(n.children || []).map(flat)].join("|");
 const out = {};
@@ -328,20 +344,20 @@ class ActivityRenderTests(unittest.TestCase):
         out = self.run_js("en", '"paseo-usage-mode": "activity"')
         claude, codex = out["fresh"]["cards"]
         self.assertIn("|BG 2|", claude)
-        self.assertIn("15m +3.3pp", claude)  # rounds 3.25 -> 3.3 (one decimal)
-        self.assertIn("15m n/a", claude)      # reset -> unavailable, not zero
+        self.assertIn("15m 3.25pp", claude)
+        self.assertNotIn("15m n/a", claude)      # reset -> unavailable, not zero
         self.assertIn("|BG 0|", codex)        # real zero stays zero
-        self.assertIn("15m n/a", codex)       # missing delta entry
+        self.assertNotIn("15m n/a", codex)       # missing delta entry
         # BG count stale after ~3 missed polls, but delta freshness is independent
         self.assertIn("BG —", out["stale"]["cards"][0])
-        self.assertIn("15m +3.3pp", out["stale"]["cards"][0])
+        self.assertIn("15m 3.25pp", out["stale"]["cards"][0])
         # far-future timestamps rejected for both
         self.assertIn("BG —", out["future"]["cards"][0])
-        self.assertNotIn("+3.3", out["future"]["cards"][0])
+        self.assertNotIn("3.25", out["future"]["cards"][0])
         # old observation or unavailable provider: no delta presented as current
         self.assertIn("|BG 2|", out["oldObs"]["cards"][0])
-        self.assertNotIn("+3.3", out["oldObs"]["cards"][0])
-        self.assertNotIn("+3.3", out["unavailable"]["cards"][0])
+        self.assertNotIn("3.25", out["oldObs"]["cards"][0])
+        self.assertNotIn("3.25", out["unavailable"]["cards"][0])
         self.assertIn("Activity data unavailable", out["legacy"]["meta"])
         self.assertIn("BG —", out["legacy"]["cards"][0])
         self.assertEqual(out["btn"], "Activity")
@@ -353,8 +369,8 @@ class ActivityRenderTests(unittest.TestCase):
         out = self.run_js("ko-KR", '"paseo-usage-mode": "activity"')
         claude = out["fresh"]["cards"][0]
         self.assertIn("|BG 2개|", claude)
-        self.assertIn("15분 +3.3%p", claude)
-        self.assertIn("15분 비교 불가", claude)
+        self.assertIn("15분 3.25%p", claude)
+        self.assertNotIn("15분 비교 불가", claude)
         self.assertEqual(out["btn"], "활동")
 
     def test_narrow_width_layout_rules(self):

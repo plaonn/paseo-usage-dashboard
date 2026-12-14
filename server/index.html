@@ -118,6 +118,7 @@
   }
   .row-label { font-weight: 500; }
   .row-pct { font-variant-numeric: tabular-nums; font-weight: 500; }
+  span.bar { display: block; }
   .bar { height: 6px; background: var(--track); border-radius: 999px; overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
   .bar i.warning { background: var(--warning); }
@@ -147,8 +148,20 @@
     white-space: nowrap;
     flex: 0 0 auto;
   }
-  .act-chip.na, .act-delta.na { color: var(--dim); }
-  .act-delta { font-variant-numeric: tabular-nums; }
+  .act-chip.na { color: var(--dim); }
+  .recent { position: relative; display: block; width: 100%; height: 24px; margin: -9px 0;
+    padding: 9px 0; border: 0; background: transparent; cursor: help; }
+  .recent .bar { display: flex; }
+  .recent i { border-radius: 0; }
+  .stripe { background: repeating-linear-gradient(115deg, #b7becb 0 2px, #555e70 2px 4px); }
+  .recent-tip { display: none; position: absolute; z-index: 2; right: 0; bottom: 100%;
+    background: var(--fg); color: var(--bg); padding: 3px 7px; border-radius: 5px; }
+  .recent:focus-visible .recent-tip, .recent.open .recent-tip { display: block; }
+  @media (hover: hover) { .recent:hover .recent-tip { display: block; } }
+  .recent.dismissed .recent-tip { display: none; }
+  @media (forced-colors: active) {
+    .stripe { forced-color-adjust: none; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
+  }
   @media (max-width: 420px) {
     header { flex-wrap: wrap; }
     .actions { width: 100%; justify-content: flex-end; }
@@ -203,8 +216,7 @@ const T = IS_KO ? {
   running: n => "BG " + n + "개",
   runningNA: "BG —",
   runningNATip: "실행 중인 BG 수를 확인할 수 없음",
-  delta: (v, m) => m + "분 " + v + "%p",
-  deltaNA: m => m + "분 비교 불가",
+  delta: (v, m, est) => m + "분 " + (est ? "약 " : "") + v + "%p" + (est ? " · 추정" : ""),
   activityMissing: "활동 데이터 없음",
   done: "완료",
   updated: x => "마지막 갱신 " + x,
@@ -243,8 +255,7 @@ const T = IS_KO ? {
   running: n => "BG " + n,
   runningNA: "BG —",
   runningNATip: "Running BG count unavailable",
-  delta: (v, m) => m + "m " + v + "pp",
-  deltaNA: m => m + "m n/a",
+  delta: (v, m, est) => m + "m " + (est ? "≈" : "") + v + "pp" + (est ? " · estimated" : ""),
   activityMissing: "Activity data unavailable",
   done: "Done",
   updated: x => "Updated " + x,
@@ -310,18 +321,38 @@ function fmtRunning(a, st, tr) {
   return { text: tr.runningNA, na: true };
 }
 
-function fmtDelta(a, w, st, tr) {
-  // Delta freshness is independent of the BG count: it follows the card's own observation.
-  const current = st.present && a.status === "available" &&
-    isFresh(a.observedAt || a.successfulAt, st.nowMs, DELTA_FRESH_MS);
-  const list = (current && a.activity && Array.isArray(a.activity.windows)) ? a.activity.windows : [];
-  const d = list.find(x => x && x.id === w.id);
-  if (d && d.status === "ok" && typeof d.delta15m === "number" && Number.isFinite(d.delta15m)) {
-    const v = d.delta15m;
-    const s = (v > 0 ? "+" : "") + (Math.round(v * 10) / 10).toFixed(1);
-    return { text: tr.delta(s, st.minutes), na: false };
-  }
-  return { text: tr.deltaNA(st.minutes), na: true };
+function recentBar(bar, a, w, remaining, st, tr) {
+  if (!st.present || st.minutes !== 15 || a.status !== "available" ||
+      !isFresh(a.observedAt || a.successfulAt, st.nowMs, DELTA_FRESH_MS) ||
+      !(Date.parse(w.resetsAt) > st.nowMs) || !Number.isFinite(remaining) ||
+      remaining < 0 || !w.id || !Array.isArray(a.activity?.windows)) return bar;
+  const d = a.activity.windows.find(x => x && x.id === w.id);
+  if (d?.status !== "ok" || !Number.isFinite(d.delta15m) || d.delta15m <= 0 ||
+      remaining + d.delta15m > 100.000001 ||
+      (d.estimated !== undefined && typeof d.estimated !== "boolean")) return bar;
+
+  const stripe = el("span", "stripe");
+  stripe.style.width = d.delta15m + "%";
+  bar.append(stripe);
+  const value = d.estimated ? (Math.round(d.delta15m * 10) / 10 || "<0.1") : d.delta15m;
+  const label = tr.delta(value, st.minutes, d.estimated);
+  const button = el("button", "recent");
+  button.type = "button";
+  button.setAttribute("aria-label", label);
+  button.append(bar, el("span", "recent-tip", label));
+  button.onclick = () => {
+    button.classList.remove("dismissed");
+    button.classList.toggle("open");
+    button.focus({preventScroll: true});
+  };
+  button.onkeydown = e => {
+    if (e.key === "Escape") {
+      button.classList.remove("open");
+      button.classList.add("dismissed");
+    }
+  };
+  button.onblur = () => button.classList.remove("open", "dismissed");
+  return button;
 }
 
 function syncModeButtons() {
@@ -572,7 +603,7 @@ function render(doc) {
       top.append(el("span", "row-label", w.label || w.id));
       top.append(el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem))));
 
-      const bar = el("div", "bar");
+      const bar = el(activityOn ? "span" : "div", "bar");
       const pace = usagePace(w, forecastAt, now);
       if (rem != null) {
         const tone = resolveTone(w, forecastAt, now, pace);
@@ -581,15 +612,9 @@ function render(doc) {
         bar.append(fill);
       }
 
-      row.append(top, bar);
+      row.append(top, activityOn ? recentBar(bar, a, w, remaining, actSt, T) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
-      if (activityOn) {
-        const sub = el("div", "sub");
-        const dl = fmtDelta(a, w, actSt, T);
-        sub.append(el("span", dl.na ? "act-delta na" : "act-delta", dl.text));
-        if (subText) sub.append(el("span", "", " · " + subText));
-        row.append(sub);
-      } else if (subText) row.append(el("div", "sub", subText));
+      if (subText) row.append(el("div", "sub", subText));
       card.append(row);
     }
 
