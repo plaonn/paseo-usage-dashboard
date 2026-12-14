@@ -87,6 +87,15 @@ examples/
 
    - Schedule it every 60 seconds (see `examples/launchd.plist.example` or `examples/systemd-collector.*`).
 
+## Activity Mode
+
+The header toggle `Paseo | Activity` (remembered per browser) switches from the default view to an aggregate activity view: each card shows how many local Paseo agents are currently **running** on that provider, and each quota window shows the percentage-point change over the last 15 minutes.
+
+- Running counts come from a read-only `paseo ls --global --background --json` against the local daemon, sampled at most every `activitySampleSeconds` (default 60). Only `status == "running"` counts, and only when the agent provider exactly matches the pool's provider. If a provider has several pools, the count is shown as unavailable instead of guessed.
+- The 15-minute delta reuses the usage the collector already reads (no extra provider calls, no `--refresh`). Minute samples are kept locally in `~/.config/paseo-usage/activity_samples.json` (mode 600, about 2 hours, keyed by an opaque hash). A delta is shown only when the latest observation is fresh, a baseline exists about 15 minutes earlier, and both are in the same accounting window; otherwise it says unavailable, never zero.
+- Only derived values are published: `accounts[].activity = {running, windows: [{id, delta15m, status}]}` and a top-level `activity = {version, sampledAt (minute), deltaMinutes}`. No agent names, IDs, projects, workspaces or raw history. Older snapshots without these fields still render.
+- Disable with `"activity": false` in `config.json`.
+
 ## Environment Variables (`server/server.py`)
 
 | Variable | Default | Description |

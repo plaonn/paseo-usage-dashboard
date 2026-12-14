@@ -1,0 +1,252 @@
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO_ROOT, "collector"))
+
+import collect  # noqa: E402
+
+INDEX_HTML = os.path.join(REPO_ROOT, "server", "index.html")
+T0 = 1_800_000_000  # minute aligned
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def raw_account(src, used, observed, reset=T0 + 3 * 3600, rid=None, status="available"):
+    return {
+        "id": rid or f"{src}:secret-raw-id",
+        "sourceId": src,
+        "sourceLabel": src.title(),
+        "account": {"label": "user@example.com"},
+        "fetchedAt": iso(observed),
+        "successfulAt": iso(observed),
+        "report": {
+            "status": status,
+            "observedAt": iso(observed),
+            "windows": [{"id": "five_hour", "label": "Session", "usedPct": used,
+                         "resetsAt": iso(reset), "durationSeconds": 18000}],
+        },
+    }
+
+
+AGENTS = [
+    {"id": "agent-uuid-1", "name": "secret project task", "provider": "claude/opus", "status": "running",
+     "cwd": "~/secret-project", "workspaceId": "wks_secret"},
+    {"id": "agent-uuid-2", "provider": "claude", "status": "idle"},
+    {"id": "agent-uuid-3", "provider": "claude-lean/opus", "status": "running"},
+    {"id": "agent-uuid-4", "provider": "codex/gpt", "status": "closed"},
+]
+
+
+class ActivityCollectorTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.cfg = {"activityStateFile": os.path.join(self.dir, "a.json")}
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def run_at(self, raws, now, agents=AGENTS):
+        accts = collect.sanitize(raws)
+        meta = collect.collect_activity(self.cfg, "paseo", raws, accts, now, agents_fn=lambda _b: agents)
+        return meta, {a["key"]: a for a in accts}
+
+    def test_running_counts_exact_provider_only_and_zero_is_zero(self):
+        raws = [raw_account("claude", 10, T0), raw_account("codex", 5, T0)]
+        _, acc = self.run_at(raws, T0 + 30)
+        self.assertEqual(acc["claude"]["activity"]["running"], 1)  # claude-lean not guessed
+        self.assertEqual(acc["codex"]["activity"]["running"], 0)
+
+    def test_ambiguous_multi_pool_and_listing_failure_are_unavailable(self):
+        raws = [raw_account("claude", 10, T0, rid="claude:a"), raw_account("claude", 20, T0, rid="claude:b"),
+                raw_account("codex", 5, T0)]
+        _, acc = self.run_at(raws, T0 + 30)
+        self.assertIsNone(acc["claude"]["activity"]["running"])
+        self.assertIsNone(acc["claude#2"]["activity"]["running"])
+        self.assertEqual(acc["codex"]["activity"]["running"], 0)
+        _, acc = self.run_at([raw_account("codex", 5, T0)], T0 + 200, agents=None)
+        self.assertIsNone(acc["codex"]["activity"]["running"])
+
+    def test_delta_over_15_minutes_same_window(self):
+        for i in range(16):
+            meta, acc = self.run_at([raw_account("claude", 10 + i * 0.5, T0 + i * 60)], T0 + i * 60 + 5)
+        w = acc["claude"]["activity"]["windows"][0]
+        self.assertEqual(w, {"id": "five_hour", "delta15m": 7.5, "status": "ok"})
+        self.assertEqual(meta["deltaMinutes"], 15)
+        self.assertEqual(meta["sampledAt"], iso(T0 + 15 * 60).replace(".000", ""))
+
+    def test_cached_observation_is_not_a_new_sample_and_no_baseline(self):
+        for i in range(16):  # provider cache: observedAt never changes
+            _, acc = self.run_at([raw_account("claude", 10, T0)], T0 + i * 60)
+        w = acc["claude"]["activity"]["windows"][0]
+        self.assertIsNone(w["delta15m"])
+        self.assertEqual(w["status"], "stale")
+        state = json.loads(read(self.cfg["activityStateFile"]))
+        series = list(state["pools"].values())[0]["five_hour"]
+        self.assertEqual(len(series), 1)
+
+    def test_reset_between_samples_is_unavailable_not_zero(self):
+        self.run_at([raw_account("claude", 80, T0, reset=T0 + 300)], T0)
+        _, acc = self.run_at([raw_account("claude", 2, T0 + 900, reset=T0 + 300 + 18000)], T0 + 900)
+        w = acc["claude"]["activity"]["windows"][0]
+        self.assertEqual((w["delta15m"], w["status"]), (None, "reset"))
+
+    def test_stale_latest_and_missing_baseline(self):
+        _, acc = self.run_at([raw_account("claude", 10, T0)], T0 + 60)
+        self.assertEqual(acc["claude"]["activity"]["windows"][0]["status"], "noBaseline")
+        _, acc = self.run_at([raw_account("claude", 10, T0)], T0 + 11 * 60)
+        self.assertEqual(acc["claude"]["activity"]["windows"][0]["status"], "stale")
+
+    def test_samples_bounded(self):
+        for i in range(300):
+            self.run_at([raw_account("claude", i / 10, T0 + i * 60)], T0 + i * 60)
+        state = json.loads(read(self.cfg["activityStateFile"]))
+        series = list(state["pools"].values())[0]["five_hour"]
+        self.assertLessEqual(len(series), collect.MAX_SAMPLES)
+
+    def test_no_identity_or_agent_detail_published_or_stored(self):
+        raws = [raw_account("claude", 10, T0)]
+        meta, acc = self.run_at(raws, T0)
+        published = json.dumps({"activity": meta, "accounts": list(acc.values())})
+        stored = read(self.cfg["activityStateFile"])
+        for secret in ("secret-raw-id", "agent-uuid", "secret project", "secret-project", "wks_secret",
+                       "user@example.com"):
+            self.assertNotIn(secret, published)
+            self.assertNotIn(secret, stored)
+        self.assertEqual(oct(os.stat(self.cfg["activityStateFile"]).st_mode & 0o777), "0o600")
+        self.assertEqual(set(acc["claude"]["activity"]), {"running", "windows"})
+
+    def test_activity_can_be_disabled(self):
+        self.cfg["activity"] = False
+        meta, acc = self.run_at([raw_account("claude", 10, T0)], T0)
+        self.assertIsNone(meta)
+        self.assertNotIn("activity", acc["claude"])
+
+    def test_sampling_cadence_reuses_recent_listing(self):
+        calls = []
+        raws = [raw_account("claude", 10, T0)]
+        for t in (T0, T0 + 20, T0 + 65):
+            accts = collect.sanitize(raws)
+            collect.collect_activity(dict(self.cfg, activitySampleSeconds=60), "paseo", raws, accts, t,
+                                     agents_fn=lambda _b: calls.append(1) or AGENTS)
+        self.assertEqual(len(calls), 2)
+
+
+HARNESS = """
+const navigator = {language: %(lang)s};
+const store = {%(store)s};
+const localStorage = {getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }};
+const fetch = () => new Promise(() => {});
+const setInterval = () => {};
+function element() {
+  return {children: [], style: {}, className: "",
+    append(...n) { this.children.push(...n); }, replaceChildren() { this.children = []; },
+    setAttribute() {}};
+}
+const elements = new Map();
+const document = {documentElement: {}, createElement: element, addEventListener() {},
+  getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); }};
+const _now = Date.now();
+const _iso = ms => new Date(ms).toISOString();
+"""
+
+DOC = """
+const acct = {key: "claude", name: "Claude", status: "available",
+  activity: {running: 2, windows: [{id: "five_hour", delta15m: 3.25, status: "ok"},
+                                   {id: "weekly", delta15m: null, status: "reset"}]},
+  windows: [{id: "five_hour", label: "Session", usedPct: 20}, {id: "weekly", label: "Weekly", usedPct: 10}]};
+const docs = {
+  fresh: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now - 60000), deltaMinutes: 15},
+          accounts: [acct, {key: "codex", name: "Codex", status: "available", activity: {running: 0, windows: []},
+                            windows: [{id: "five_hour", label: "Session", usedPct: 0}]}]},
+  stale: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now - 3600000), deltaMinutes: 15},
+          accounts: [acct]},
+  legacy: {generatedAt: _iso(_now), accounts: [{key: "claude", name: "Claude", status: "available",
+          windows: [{id: "five_hour", label: "Session", usedPct: 20}]}]},
+};
+const flat = n => [n.textContent ?? "", ...(n.children || []).map(flat)].join("|");
+const out = {};
+for (const [k, d] of Object.entries(docs)) {
+  render(d);
+  out[k] = {cards: elements.get("app").children.map(flat), meta: elements.get("meta").textContent};
+}
+out.btn = elements.get("modeActivity").textContent;
+out.activeBtn = elements.get("modeActivity").className;
+document.getElementById("modePaseo").onclick();
+out.savedMode = store["paseo-usage-mode"];
+render(docs.fresh);
+out.afterToggle = elements.get("app").children.map(flat);
+console.log(JSON.stringify(out));
+"""
+
+
+class ActivityRenderTests(unittest.TestCase):
+    def setUp(self):
+        self.node = shutil.which("node")
+        if not self.node:
+            self.skipTest("node is not installed")
+        html = read(INDEX_HTML)
+        self.html = html
+        self.js = html.split("<script>", 1)[1].split("</script>", 1)[0]
+
+    def run_js(self, lang, store=""):
+        script = HARNESS % {"lang": json.dumps(lang), "store": store} + self.js + DOC
+        p = subprocess.run([self.node, "-"], input=script, capture_output=True, text=True, check=True)
+        return json.loads(p.stdout)
+
+    def test_default_mode_is_original(self):
+        out = self.run_js("en")
+        joined = " ".join(out["fresh"]["cards"])
+        self.assertNotIn("running", joined)
+        self.assertNotIn("pp", joined)
+        self.assertEqual(out["activeBtn"], "btn")
+
+    def test_activity_mode_en(self):
+        out = self.run_js("en", '"paseo-usage-mode": "activity"')
+        claude, codex = out["fresh"]["cards"]
+        self.assertIn("2 running", claude)
+        self.assertIn("15m +3.3pp", claude)  # rounds 3.25 -> 3.3 (one decimal)
+        self.assertIn("15m n/a", claude)      # reset -> unavailable, not zero
+        self.assertIn("0 running", codex)     # real zero stays zero
+        self.assertIn("15m n/a", codex)       # missing delta entry
+        self.assertIn("— running", out["stale"]["cards"][0])
+        self.assertNotIn("+3.3", out["stale"]["cards"][0])
+        self.assertIn("Activity data unavailable", out["legacy"]["meta"])
+        self.assertIn("— running", out["legacy"]["cards"][0])
+        self.assertEqual(out["btn"], "Activity")
+        self.assertEqual(out["activeBtn"], "btn active")
+        self.assertEqual(out["savedMode"], "paseo")
+        self.assertNotIn("running", " ".join(out["afterToggle"]))
+
+    def test_activity_mode_ko(self):
+        out = self.run_js("ko-KR", '"paseo-usage-mode": "activity"')
+        claude = out["fresh"]["cards"][0]
+        self.assertIn("실행 중 2", claude)
+        self.assertIn("15분 +3.3%p", claude)
+        self.assertIn("15분 비교 불가", claude)
+        self.assertEqual(out["btn"], "활동")
+
+    def test_narrow_width_layout_rules(self):
+        m = re.search(r"@media \(max-width: 420px\) \{(.*?)\n  \}", self.html, re.S)
+        self.assertIsNotNone(m)
+        for rule in ("header { flex-wrap: wrap; }", ".card-title { flex-wrap: wrap; }", ".card-head { flex-wrap: wrap; }"):
+            self.assertIn(rule, m.group(1))
+        self.assertIn("white-space: nowrap", self.html.split(".act-chip {", 1)[1].split("}", 1)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

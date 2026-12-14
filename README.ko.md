@@ -84,6 +84,15 @@ examples/
      python3 collector/collect.py
      ```
 
+## 활동 모드
+
+헤더의 `Paseo | 활동` 전환(브라우저별로 기억)으로 기본 화면 대신 집계된 활동 화면을 볼 수 있습니다. 카드마다 해당 provider로 지금 **실행 중**인 로컬 Paseo 에이전트 수를, 사용량 창마다 최근 15분 동안의 %p 변화를 보여 줍니다.
+
+- 실행 수는 로컬 데몬에 대한 읽기 전용 `paseo ls --global --background --json`으로 최대 `activitySampleSeconds`(기본 60초)마다 샘플링합니다. `status == "running"`이고 provider가 정확히 일치하는 에이전트만 셉니다. 한 provider에 풀이 여러 개면 추측하지 않고 "확인 불가"로 표시합니다.
+- 15분 변화는 수집기가 이미 읽는 사용량을 재사용합니다(추가 provider 호출이나 `--refresh` 없음). 분 단위 샘플은 `~/.config/paseo-usage/activity_samples.json`(권한 600, 약 2시간, 불투명 해시 키)에만 저장합니다. 최신 관측이 신선하고 약 15분 전 기준 샘플이 있으며 둘이 같은 사용량 창일 때만 값을 보이고, 그 외에는 0이 아니라 "비교 불가"로 표시합니다.
+- 공개되는 값은 파생 값뿐입니다: `accounts[].activity = {running, windows: [{id, delta15m, status}]}`와 최상위 `activity = {version, sampledAt(분 단위), deltaMinutes}`. 에이전트 이름·ID·프로젝트·워크스페이스나 원시 기록은 내보내지 않습니다. 이 필드가 없는 예전 스냅샷도 그대로 표시됩니다.
+- `config.json`에 `"activity": false`로 끌 수 있습니다.
+
 ## 환경 변수 (`server/server.py`)
 
 | 변수 | 기본값 | 설명 |

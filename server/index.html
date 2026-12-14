@@ -134,6 +134,28 @@
   .kv span:first-child { color: var(--dim); }
   .kv span:last-child { color: var(--fg); font-weight: 500; }
   .note { color: var(--dim); font-size: 13px; margin-top: 6px; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg .btn { border: 0; border-radius: 0; }
+  .seg .btn + .btn { border-left: 1px solid var(--border); }
+  .act-chip {
+    background: var(--pill);
+    color: var(--fg);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .act-chip.na, .act-delta.na { color: var(--dim); }
+  .act-delta { font-variant-numeric: tabular-nums; }
+  @media (max-width: 420px) {
+    header { flex-wrap: wrap; }
+    .actions { width: 100%; justify-content: flex-end; }
+    .card { padding: 14px 14px; }
+    .card-head { flex-wrap: wrap; }
+    .card-title { flex-wrap: wrap; }
+  }
   footer { margin-top: 20px; text-align: center; font-size: 12px; color: var(--dim); }
   footer a { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); text-decoration: none; }
   footer a:hover { color: var(--fg); text-decoration: underline; }
@@ -147,6 +169,10 @@
     <div id="meta">Loading…</div>
   </div>
   <div class="actions">
+    <div class="seg" role="group" id="modeSeg">
+      <button id="modePaseo" class="btn" type="button" data-mode="paseo">Paseo</button>
+      <button id="modeActivity" class="btn" type="button" data-mode="activity">Activity</button>
+    </div>
     <button id="editBtn" class="btn" type="button">Order</button>
   </div>
 </header>
@@ -160,6 +186,8 @@
 <script>
 const STALE_MIN = 20;
 const ORDER_KEY = "paseo-usage-order";
+const MODE_KEY = "paseo-usage-mode";
+const ACTIVITY_FRESH_MIN = 10;
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
 let lastDoc = null;
 
@@ -169,6 +197,13 @@ const T = IS_KO ? {
   loading: "불러오는 중…",
   loadErr: "데이터를 불러오지 못함",
   order: "순서",
+  modeActivity: "활동",
+  running: n => "실행 중 " + n,
+  runningNA: "실행 중 —",
+  runningNATip: "실행 수를 확인할 수 없음",
+  delta: (v, m) => m + "분 " + v + "%p",
+  deltaNA: m => m + "분 비교 불가",
+  activityMissing: "활동 데이터 없음",
   done: "완료",
   updated: x => "마지막 갱신 " + x,
   stale: " · 수집기 업데이트가 멈춘 것 같아요",
@@ -202,6 +237,13 @@ const T = IS_KO ? {
   loading: "Loading…",
   loadErr: "Failed to load usage data",
   order: "Order",
+  modeActivity: "Activity",
+  running: n => n + " running",
+  runningNA: "— running",
+  runningNATip: "Running count unavailable",
+  delta: (v, m) => m + "m " + v + "pp",
+  deltaNA: m => m + "m n/a",
+  activityMissing: "Activity data unavailable",
   done: "Done",
   updated: x => "Updated " + x,
   stale: " · Collector updates may have stopped",
@@ -234,6 +276,52 @@ document.title = T.title;
 document.getElementById("title").textContent = T.title;
 document.getElementById("meta").textContent = T.loading;
 document.getElementById("editBtn").textContent = T.order;
+document.getElementById("modeActivity").textContent = T.modeActivity;
+
+function loadMode() {
+  try { return localStorage.getItem(MODE_KEY) === "activity" ? "activity" : "paseo"; } catch { return "paseo"; }
+}
+
+function saveMode(m) {
+  try { localStorage.setItem(MODE_KEY, m); } catch {}
+}
+
+let viewMode = loadMode();
+
+function activityState(doc, nowMs) {
+  const act = doc && doc.activity;
+  if (!act || typeof act !== "object") return { ok: false, minutes: 15 };
+  const minutes = Number.isFinite(act.deltaMinutes) ? act.deltaMinutes : 15;
+  const ts = Date.parse(act.sampledAt || "");
+  const fresh = Number.isFinite(ts) && nowMs - ts <= ACTIVITY_FRESH_MIN * 60000;
+  return { ok: fresh, minutes };
+}
+
+function fmtRunning(a, st, tr) {
+  const n = st.ok && a.activity ? a.activity.running : null;
+  if (Number.isInteger(n) && n >= 0) return { text: tr.running(n), na: false };
+  return { text: tr.runningNA, na: true };
+}
+
+function fmtDelta(a, w, st, tr) {
+  const list = (st.ok && a.activity && Array.isArray(a.activity.windows)) ? a.activity.windows : [];
+  const d = list.find(x => x && x.id === w.id);
+  if (d && d.status === "ok" && typeof d.delta15m === "number" && Number.isFinite(d.delta15m)) {
+    const v = d.delta15m;
+    const s = (v > 0 ? "+" : "") + (Math.round(v * 10) / 10).toFixed(1);
+    return { text: tr.delta(s, st.minutes), na: false };
+  }
+  return { text: tr.deltaNA(st.minutes), na: true };
+}
+
+function syncModeButtons() {
+  for (const id of ["modePaseo", "modeActivity"]) {
+    const b = document.getElementById(id);
+    const on = (id === "modeActivity") === (viewMode === "activity");
+    b.className = on ? "btn active" : "btn";
+    if (b.setAttribute) b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
 
 const el = (t, c, x) => {
   const e = document.createElement(t);
@@ -413,6 +501,10 @@ function render(doc) {
   const app = document.getElementById("app");
   app.replaceChildren();
   const list = orderedAccounts(doc.accounts || []);
+  const activityOn = viewMode === "activity";
+  const actSt = activityState(doc, now);
+  syncModeButtons();
+  if (activityOn && !actSt.ok) meta.textContent += " · " + T.activityMissing;
 
   list.forEach((a, idx) => {
     const card = el("div", "card");
@@ -427,6 +519,12 @@ function render(doc) {
     }
     title.append(el("span", "name", a.name));
     if (a.plan) title.append(el("span", "plan", a.plan));
+    if (activityOn) {
+      const r = fmtRunning(a, actSt, T);
+      const chip = el("span", r.na ? "act-chip na" : "act-chip", r.text);
+      if (r.na) chip.title = T.runningNATip;
+      title.append(chip);
+    }
 
     const controls = el("div", "reorder");
     const up = el("button", "move", "↑");
@@ -475,7 +573,13 @@ function render(doc) {
 
       row.append(top, bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
-      if (subText) row.append(el("div", "sub", subText));
+      if (activityOn) {
+        const sub = el("div", "sub");
+        const dl = fmtDelta(a, w, actSt, T);
+        sub.append(el("span", dl.na ? "act-delta na" : "act-delta", dl.text));
+        if (subText) sub.append(el("span", "", " · " + subText));
+        row.append(sub);
+      } else if (subText) row.append(el("div", "sub", subText));
       card.append(row);
     }
 
@@ -506,6 +610,15 @@ async function load() {
     document.getElementById("meta").textContent = T.loadErr;
   }
 }
+
+for (const id of ["modePaseo", "modeActivity"]) {
+  document.getElementById(id).onclick = () => {
+    viewMode = id === "modeActivity" ? "activity" : "paseo";
+    saveMode(viewMode);
+    if (lastDoc) render(lastDoc); else syncModeButtons();
+  };
+}
+syncModeButtons();
 
 document.getElementById("editBtn").onclick = () => {
   const on = document.body.classList.toggle("editing");

@@ -15,8 +15,19 @@ from datetime import datetime, timezone
 CFG_DIR = os.path.expanduser("~/.config/paseo-usage")
 DEFAULT_CFG = os.path.join(CFG_DIR, "config.json")
 DEFAULT_STATE = os.path.join(CFG_DIR, "last_push.json")
+DEFAULT_ACTIVITY_STATE = os.path.join(CFG_DIR, "activity_samples.json")
 DEFAULT_ORDER = {"claude": 0, "codex": 1, "antigravity": 2}
 HEARTBEAT_SEC = 300
+
+# Activity mode (aggregate only). Samples stay local; only derived numbers are published.
+ACTIVITY_VERSION = 1
+ACTIVITY_SAMPLE_SEC = 60          # local `paseo ls` cadence, independent of usage heartbeat
+DELTA_WINDOW_SEC = 15 * 60        # comparison span
+DELTA_TOLERANCE_SEC = 5 * 60      # baseline must be observed within 15m +/- 5m ago
+FRESH_SEC = 10 * 60               # latest observation must be this recent
+RESET_TOLERANCE_SEC = 120         # resetsAt jitter still counts as the same accounting window
+MAX_SAMPLES = 120                 # per pool/window, minute buckets (~2h)
+MAX_SAMPLE_AGE_SEC = 3 * 3600
 
 
 def find_paseo(cfg):
@@ -100,6 +111,164 @@ def sanitize(raw):
     return out
 
 
+def parse_iso(v):
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        return datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def minute_iso(ts):
+    return datetime.fromtimestamp(int(ts // 60) * 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:00Z")
+
+
+def pool_ref(raw_id):
+    """Opaque local-only key; raw account IDs are never stored or published."""
+    return hashlib.sha256(("paseo-usage-pool:" + str(raw_id)).encode()).hexdigest()[:16]
+
+
+def count_running(agents, raw_accounts, sanitized):
+    """Map running agents to pools by exact provider == sourceId.
+
+    Returns {sanitized_key: int|None}. None means unavailable (listing failed or the
+    provider has several pools so the mapping would be a guess); 0 is a real zero.
+    """
+    per_source = {}
+    for a in sanitized:
+        per_source[a["source"]] = per_source.get(a["source"], 0) + 1
+    if agents is None:
+        return {a["key"]: None for a in sanitized}
+    running = {}
+    for ag in agents:
+        if not isinstance(ag, dict) or ag.get("status") != "running":
+            continue
+        prov = str(ag.get("provider") or "").split("/", 1)[0]
+        running[prov] = running.get(prov, 0) + 1
+    return {
+        a["key"]: (running.get(a["source"], 0) if per_source[a["source"]] == 1 else None)
+        for a in sanitized
+    }
+
+
+def list_agents(paseo_bin):
+    """Read-only local daemon listing. Returns list or None when unavailable."""
+    try:
+        p = subprocess.run(
+            [paseo_bin, "ls", "--global", "--background", "--json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if p.returncode != 0:
+            return None
+        data = json.loads(p.stdout)
+        return data if isinstance(data, list) else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def record_samples(state, raw_accounts, sanitized, now):
+    """Store one genuinely observed sample per minute per pool/window (bounded)."""
+    pools = state.setdefault("pools", {})
+    refs = {}
+    ordered = sorted(
+        raw_accounts,
+        key=lambda x: (DEFAULT_ORDER.get(x.get("sourceId") or "", 99), x.get("id", "")),
+    )
+    kept = [a for a in ordered
+            if not (a.get("defaultEnabled") is False and (a.get("report") or {}).get("status") != "available")]
+    for raw, acct in zip(kept, sanitized):
+        ref = pool_ref(raw.get("id") or acct["key"])
+        refs[acct["key"]] = ref
+        if acct.get("status") != "available":
+            continue
+        obs = parse_iso(acct.get("observedAt") or acct.get("successfulAt"))
+        if obs is None or obs > now + 60:
+            continue
+        for w in acct.get("windows") or []:
+            used = w.get("usedPct")
+            if used is None and w.get("remainingPct") is not None:
+                used = 100 - w["remainingPct"]
+            if not isinstance(used, (int, float)) or not w.get("id"):
+                continue
+            series = pools.setdefault(ref, {}).setdefault(str(w["id"]), [])
+            bucket = int(obs // 60) * 60
+            if series and series[-1]["t"] >= bucket:
+                continue  # same observation (cache hit) or older: not a new sample
+            series.append({"t": bucket, "u": float(used), "r": parse_iso(w.get("resetsAt"))})
+    for ref in list(pools):
+        for wid in list(pools[ref]):
+            s = [x for x in pools[ref][wid] if now - x["t"] <= MAX_SAMPLE_AGE_SEC][-MAX_SAMPLES:]
+            if s:
+                pools[ref][wid] = s
+            else:
+                del pools[ref][wid]
+        if not pools[ref]:
+            del pools[ref]
+    return refs
+
+
+def window_delta(series, now):
+    """Return (delta_pp|None, status). Status: ok, stale, noBaseline, reset."""
+    if not series:
+        return None, "noBaseline"
+    latest = series[-1]
+    if now - latest["t"] > FRESH_SEC:
+        return None, "stale"
+    target = latest["t"] - DELTA_WINDOW_SEC
+    cands = [x for x in series[:-1] if abs(x["t"] - target) <= DELTA_TOLERANCE_SEC]
+    if not cands:
+        return None, "noBaseline"
+    base = min(cands, key=lambda x: abs(x["t"] - target))
+    if latest["r"] is None or base["r"] is None or abs(latest["r"] - base["r"]) > RESET_TOLERANCE_SEC:
+        return None, "reset"
+    if latest["u"] < base["u"]:
+        return None, "reset"
+    return round(latest["u"] - base["u"], 1), "ok"
+
+
+def build_activity(state, refs, running, sanitized, now, sampled_at):
+    """Attach only derived, aggregate fields to each sanitized account."""
+    for acct in sanitized:
+        series = state.get("pools", {}).get(refs.get(acct["key"]), {})
+        deltas = []
+        for w in acct.get("windows") or []:
+            d, st = window_delta(series.get(str(w.get("id"))), now)
+            deltas.append({"id": w.get("id"), "delta15m": d, "status": st})
+        acct["activity"] = {
+            "running": running.get(acct["key"]),
+            "windows": deltas,
+        }
+    return {"version": ACTIVITY_VERSION, "sampledAt": minute_iso(sampled_at) if sampled_at else None,
+            "deltaMinutes": DELTA_WINDOW_SEC // 60}
+
+
+def collect_activity(cfg, paseo_bin, raw_accounts, sanitized, now, agents_fn=list_agents):
+    if cfg.get("activity", True) is False:
+        return None
+    path = os.path.expanduser(cfg.get("activityStateFile") or DEFAULT_ACTIVITY_STATE)
+    state = load_json(path) or {}
+    cadence = int(cfg.get("activitySampleSeconds", ACTIVITY_SAMPLE_SEC))
+    last = state.get("running") or {}
+    if last.get("at") and now - last["at"] < cadence and now >= last["at"]:
+        running, sampled_at = last.get("counts") or {}, last["at"]
+    else:
+        agents = agents_fn(paseo_bin)
+        running = count_running(agents, raw_accounts, sanitized)
+        sampled_at = now if agents is not None else last.get("at")
+        if agents is not None:
+            state["running"] = {"at": now, "counts": running}
+    refs = record_samples(state, raw_accounts, sanitized, now)
+    if sampled_at is None or now - sampled_at > FRESH_SEC:
+        running = {a["key"]: None for a in sanitized}
+    meta = build_activity(state, refs, running, sanitized, now, sampled_at)
+    try:
+        atomic_write(path, json.dumps(state, separators=(",", ":")).encode(), mode=0o600)
+    except OSError:
+        pass
+    return meta
+
+
 def load_json(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -142,7 +311,9 @@ def main():
     if p.returncode != 0:
         sys.exit("paseo failed: " + p.stderr[:200])
 
-    accounts = sanitize(json.loads(p.stdout))
+    raw = json.loads(p.stdout)
+    accounts = sanitize(raw)
+    activity = collect_activity(cfg, paseo_bin, raw, accounts, time.time())
     digest = hashlib.sha256(json.dumps(accounts, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
     now = time.time()
     state_path = os.path.expanduser(cfg.get("stateFile") or DEFAULT_STATE)
@@ -152,6 +323,8 @@ def main():
         return
 
     doc = {"generatedAt": datetime.now(timezone.utc).isoformat(), "accounts": accounts}
+    if activity is not None:
+        doc["activity"] = activity
     body = json.dumps(doc, separators=(",", ":")).encode()
 
     if output_path:
