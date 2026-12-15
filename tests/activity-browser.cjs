@@ -8,30 +8,35 @@ const H = 3600000;
 const iso = ms => new Date(ms).toISOString();
 
 function doc(now) {
-  const five = (id, used, resetIn) => ({id, label: id, usedPct: used, remainingPct: 100 - used,
+  const five = (id, label, used, resetIn) => ({id, label, usedPct: used, remainingPct: 100 - used,
     resetsAt: resetIn == null ? null : iso(now + resetIn), durationSeconds: 18000, tone: "ok"});
-  const weekly = (id, used) => ({id, label: id, usedPct: used, remainingPct: 100 - used,
+  const weekly = (id, label, used) => ({id, label, usedPct: used, remainingPct: 100 - used,
     resetsAt: iso(now + 50 * H), durationSeconds: 604800, tone: "ok"});
   return {generatedAt: iso(now), activity: {version: 2, sampledAt: iso(now)}, accounts: [
-    {key: "claude", name: "Claude", plan: "Pro", status: "available", successfulAt: iso(now),
-      activity: {running: 2, ruler: {status: "ok", fiveHourId: "five_hour", weeklyId: "weekly",
+    {key: "claude", source: "claude", name: "Claude", plan: "Pro", status: "available", successfulAt: iso(now),
+      activity: {running: 2, ruler: {status: "ok", confidence: "precise", fiveHourId: "five_hour", weeklyId: "weekly",
         slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
         slot: {openedPct: 27, openedLow: 26.5, openedHigh: 27.5, basis: "measured"}}},
-      windows: [five("five_hour", 30, 3 * H), weekly("weekly", 30)]},
-    {key: "codex", name: "Codex", plan: "plus", status: "available", successfulAt: iso(now),
-      activity: {running: 0, ruler: {status: "insufficient"}},
-      windows: [five("five_hour", 100, 1 * H), weekly("weekly", 21)]},
-    {key: "antigravity", name: "Antigravity", status: "available", successfulAt: iso(now),
+      windows: [five("five_hour", "Session", 30, 3 * H), weekly("weekly", "Weekly", 30)]},
+    {key: "codex", source: "codex", name: "Codex", plan: "plus", status: "available", successfulAt: iso(now),
+      activity: {running: 0, ruler: {status: "ok", confidence: "preliminary", fiveHourId: "five_hour", weeklyId: "weekly",
+        slotPct: 10, slotLow: 4.762, slotHigh: 15.789,
+        slot: {openedPct: 20, openedLow: 19.42, openedHigh: 20.5, basis: "measured"}}},
+      windows: [five("five_hour", "5-hour", 20, 4 * H), weekly("weekly", "Weekly", 22)]},
+    // Reversed AGY provider order (live shape): gemini-weekly, gemini-5h, 3p-weekly, 3p-5h
+    {key: "antigravity", source: "antigravity", name: "Antigravity", status: "available", successfulAt: iso(now),
       activity: {running: 0, rulers: [
-        {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly",
+        {status: "ok", confidence: "precise", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly",
          slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
          slot: {openedPct: 12, openedLow: 11.5, openedHigh: 12.5, basis: "measured"}},
         {status: "unavailable", fiveHourId: "3p-5h", weeklyId: "3p-weekly"},
       ]},
-      windows: [weekly("gemini-weekly", 16), five("gemini-5h", 20, 4.5 * H),
-                weekly("3p-weekly", 30), five("3p-5h", 0, null)]},
+      windows: [weekly("gemini-weekly", "Gemini · Weekly", 16), five("gemini-5h", "Gemini · 5h", 20, 4.5 * H),
+                weekly("3p-weekly", "Claude and GPT · Weekly", 30), five("3p-5h", "Claude and GPT · 5h", 0, null)]},
   ]};
 }
+
+const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
 
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM});
@@ -48,31 +53,60 @@ function doc(now) {
       });
       await page.goto("https://dashboard.test/");
       await page.waitForSelector(".bar");
-      // native view: untouched
-      for (const sel of [".meter", ".cut", ".pace", ".slot", ".stripe", ".act-sub", ".act-chip"]) {
+      // native view: untouched (zero activity elements), AGY order normalized
+      for (const sel of [".meter", ".cut", ".pace", ".slot", ".stripe", ".act-toggle", ".act-detail", ".act-chip"]) {
         assert.equal(await page.locator(sel).count(), 0, sel);
       }
+      const agyCard = page.locator(".card").nth(2);
+      assert.deepEqual(await agyCard.locator(".row").evaluateAll(els => els.map(e => e.getAttribute("data-window-id"))), AGY_ORDER);
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-native.png"), fullPage: true});
+
+      // switch to Activity mode (default closed)
       await page.click("#modeActivity");
+      assert.deepEqual(await agyCard.locator(".row").evaluateAll(els => els.map(e => e.getAttribute("data-window-id"))), AGY_ORDER);
       assert.equal(await page.locator(".pace").count(), 3);          // claude, codex, gemini-5h (3p-5h has no reset)
-      assert.equal(await page.locator(".slot").count(), 2);          // claude weekly + antigravity gemini-weekly
-      assert.equal(await page.locator(".stripe").count(), 2);
-      assert.equal(await page.locator(".cut").count(), 15);          // 10 on claude + 5 on antigravity gemini-weekly
-      assert.deepEqual(await page.locator(".stripe").evaluateAll(els => els.map(e => e.style.width)), ["3%", "4%"]);
-      const subs = await page.locator(".act-sub").allInnerTexts();
-      assert(subs.some(t => /10/.test(t) && /(5h|5시간)/.test(t)), subs.join("\n"));
-      assert(subs.some(t => /20/.test(t) && /(5h|5시간)/.test(t)), subs.join("\n"));
-      // overlays stay inside the bar's box; nothing overflows the narrow viewport
+      assert.equal(await page.locator(".slot").count(), 3);          // claude, codex (prelim), antigravity gemini-weekly
+      assert.equal(await page.locator(".slot.prelim").count(), 1);
+      assert.equal(await page.locator(".cut.prelim").count(), 9);
+      assert.equal(await page.locator(".act-toggle").count(), 4);    // 1 per pool: claude, codex, ag-gemini, ag-3p
+      assert.equal(await page.locator(".act-toggle.prelim").count(), 1);
+      assert.equal(await page.locator(".act-detail:visible").count(), 0);  // default closed
+      // overlays stay inside the bar's box; nothing overflows the narrow viewport while closed
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       const boxes = await page.evaluate(() => [...document.querySelectorAll(".slot, .pace")].map(e => {
         const r = e.getBoundingClientRect(), m = e.parentElement.getBoundingClientRect();
         return [r.left >= m.left - 1.5, r.right <= m.right + 1.5];
       }));
       assert(boxes.every(([a, b]) => a && b), JSON.stringify(boxes));
-      for (const t of subs) assert(!/runs out|소진|도달/.test(t), t);  // no exhaustion-time claims
+
+      // open preliminary Codex pool via touch tap -> bounds 5-16 revealed, no overflow
+      const prelimToggle = page.locator(".act-toggle.prelim");
+      await prelimToggle.tap();
+      assert.equal(await prelimToggle.getAttribute("aria-expanded"), "true");
+      assert.equal(await page.locator(".act-detail:visible").count(), 1);
+      const prelimText = await page.locator(".act-detail:visible").innerText();
+      assert(/5–16/.test(prelimText), prelimText);
+      assert(!/runs out|소진|도달/.test(prelimText), prelimText);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+      // open & close Claude pool via keyboard (Enter / Space)
+      const claudeToggle = page.locator(".card").nth(0).locator(".act-toggle");
+      await claudeToggle.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await claudeToggle.getAttribute("aria-expanded"), "true");
+      assert.equal(await page.locator(".act-detail:visible").count(), 2);
+      const claudeDetail = await page.locator(".card").nth(0).locator(".act-detail").innerText();
+      assert(/9\.6–10\.4/.test(claudeDetail), claudeDetail);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.keyboard.press("Space");
+      assert.equal(await claudeToggle.getAttribute("aria-expanded"), "false");
+      assert.equal(await page.locator(".act-detail:visible").count(), 1);
+
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-activity.png"), fullPage: true});
       await page.click("#modePaseo");
       assert.equal(await page.locator(".meter").count(), 0);
+      assert.equal(await page.locator(".act-toggle").count(), 0);
+      assert.deepEqual(await agyCard.locator(".row").evaluateAll(els => els.map(e => e.getAttribute("data-window-id"))), AGY_ORDER);
       await page.close();
     }
     console.log("browser checks ok");

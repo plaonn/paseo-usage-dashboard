@@ -355,11 +355,17 @@ def record_pairs(state, refs, sanitized, now):
 
 
 def segment_interval(df, dw, qf, qw):
-    return max(0.0, dw - qw) / (df + qf), (dw + qw) / (df - qf)
+    return max(0.0, dw - qw) / (df + qf), min(1.0, (dw + qw) / (df - qf))
 
 
 def estimate_ratio(segs, plan):
-    """Weekly pp per 5h pp with rounding bounds, or (None, reason)."""
+    """Weekly pp per 5h pp with rounding bounds and confidence, or (None, reason).
+
+    Publishes a best-effort preliminary estimate once at least one informative
+    paired comparison yields a strictly positive lower bound (DW - QW > 0) and
+    all contributing segments are consistent. Switches to `precise` only when
+    the stricter movement and relative-spread gates are met.
+    """
     parts = []
     for s in segs:
         if s.get("bad") or s.get("p") != plan:
@@ -367,21 +373,25 @@ def estimate_ratio(segs, plan):
         a, b = s["a"], s["b"]
         df, dw = b[1] - a[1], b[2] - a[2]
         qf, qw = quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])
-        if df >= MIN_SEGMENT_DF and dw >= -qw:
+        if df > qf and dw >= -qw and (df >= MIN_SEGMENT_DF or dw > qw):
             parts.append((df, dw, qf, qw))
-    tot = [sum(p[i] for p in parts) for i in range(4)]
-    DF, DW, QF, QW = tot
-    if DF < MIN_TOTAL_DF or DW - QW <= 0:
+    if not parts:
+        return None, "insufficient"
+    DF, DW, QF, QW = (sum(p[i] for p in parts) for i in range(4))
+    if DF <= QF or DW - QW <= 0:
         return None, "insufficient"
     k = DW / DF
+    if k <= 0 or k > 1.0:
+        return None, "insufficient"
     lo, hi = segment_interval(DF, DW, QF, QW)
-    if (hi - lo) / k > MAX_REL_SPREAD:
+    if not (0 < lo <= k <= hi <= 1.0):
         return None, "insufficient"
     for p in parts:
         plo, phi = segment_interval(*p)
         if phi < lo or plo > hi:
             return None, "inconsistent"
-    return (k, lo, hi), "ok"
+    confidence = "precise" if DF >= MIN_TOTAL_DF and (hi - lo) / k <= MAX_REL_SPREAD else "preliminary"
+    return (k, lo, hi, confidence), "ok"
 
 
 def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
@@ -401,17 +411,17 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     est, status = estimate_ratio(segs, plan)
     if est is None:
         return {"status": status, **base}
-    k, lo, hi = est
-    out = {"status": "ok", "fiveHourId": five["id"], "weeklyId": week["id"],
+    k, lo, hi, confidence = est
+    out = {"status": "ok", "confidence": confidence, "fiveHourId": five["id"], "weeklyId": week["id"],
            "slotPct": round(100 * k, 3), "slotLow": round(100 * lo, 3), "slotHigh": round(100 * hi, 3)}
     seg = segs[-1] if segs else None
     if seg is not None and not seg.get("bad") and same_identity(seg, plan, fr, wr):
         _, af, aw = seg["a"]
         qf, qw = quantum(af), quantum(aw)
-        opened = aw - k * af
+        opened = max(0.0, aw - k * af)
         o_lo = max(0.0, aw - qw - hi * (af + qf))
         o_hi = min(wu + quantum(wu), aw + qw - lo * max(0.0, af - qf))
-        if o_lo <= opened <= o_hi and o_hi - o_lo <= MAX_OPEN_SPREAD * 100 * k:
+        if o_lo <= opened <= o_hi and (confidence == "preliminary" or o_hi - o_lo <= MAX_OPEN_SPREAD * 100 * k):
             out["slot"] = {"openedPct": round(opened, 3), "openedLow": round(o_lo, 3),
                            "openedHigh": round(o_hi, 3), "basis": "measured" if af == 0 else "derived"}
     return out

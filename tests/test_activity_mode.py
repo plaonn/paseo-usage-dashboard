@@ -176,6 +176,7 @@ class ActivityCollectorTests(unittest.TestCase):
         pts = [(f, 20 + f // 5) for f in range(0, 61, 5)]
         r = self.feed(pts)
         self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["confidence"], "precise")
         self.assertEqual((r["fiveHourId"], r["weeklyId"]), ("five_hour", "weekly"))
         self.assertAlmostEqual(r["slotPct"], 20.0)
         self.assertLess(r["slotLow"], 20.0)
@@ -183,6 +184,30 @@ class ActivityCollectorTests(unittest.TestCase):
         self.assertLessEqual((r["slotHigh"] - r["slotLow"]) / r["slotPct"], collect.MAX_REL_SPREAD)
         self.assertEqual(r["slot"]["basis"], "measured")
         self.assertEqual(r["slot"]["openedPct"], 20)
+
+    def test_preliminary_one_turn_estimate_and_gradual_tightening_to_precise(self):
+        # Representative one-turn 20pp vs 2pp integer comparison -> preliminary ~5-16pp bound
+        r1 = self.feed([(0, 20), (20, 22)], fr=T0 + 4 * 3600, wr=T0 + 5 * 86400)
+        self.assertEqual(r1["status"], "ok")
+        self.assertEqual(r1["confidence"], "preliminary")
+        self.assertAlmostEqual(r1["slotPct"], 10.0)
+        self.assertAlmostEqual(r1["slotLow"], 100 / 21, places=2)      # ~4.76 -> ~5pp
+        self.assertAlmostEqual(r1["slotHigh"], 300 / 19, places=2)     # ~15.79 -> ~16pp
+        self.assertEqual(round(r1["slotLow"]), 5)
+        self.assertEqual(round(r1["slotHigh"]), 16)
+        self.assertEqual(r1["slot"]["basis"], "measured")
+        self.assertEqual(r1["slot"]["openedPct"], 20)
+        # More evidence in the same segment narrows bounds while still preliminary
+        r2 = self.feed([(60, 26)], start=T0 + 1800, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400)
+        self.assertEqual(r2["status"], "ok")
+        self.assertEqual(r2["confidence"], "preliminary")
+        self.assertLess(r2["slotHigh"] - r2["slotLow"], r1["slotHigh"] - r1["slotLow"])
+        # Continuing evidence in the segment crosses the precise gate (DF >= 50, spread <= 25%)
+        r3 = self.feed([(90, 29)], start=T0 + 3600, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400)
+        self.assertEqual(r3["status"], "ok")
+        self.assertEqual(r3["confidence"], "precise")
+        self.assertLess(r3["slotHigh"] - r3["slotLow"], r2["slotHigh"] - r2["slotLow"])
+        self.assertLessEqual((r3["slotHigh"] - r3["slotLow"]) / r3["slotPct"], collect.MAX_REL_SPREAD)
 
     def test_no_hardcoded_ratio_and_derived_opening(self):
         # 3:1 ratio over two 5h windows of the same week; the current window opened at f=30.
@@ -192,19 +217,25 @@ class ActivityCollectorTests(unittest.TestCase):
         r = self.feed([(30 + f, 40 + (30 + f) * 3 // 10) for f in range(0, 41, 10)],
                       start=start, fr=start + 3 * 3600, wr=wr)
         self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["confidence"], "precise")
         self.assertAlmostEqual(r["slotPct"], 30.0, delta=1.5)
         self.assertEqual(r["slot"]["basis"], "derived")
         self.assertAlmostEqual(r["slot"]["openedPct"], 49 - 30 * r["slotPct"] / 100, places=3)
         self.assertLessEqual(r["slot"]["openedLow"], r["slot"]["openedPct"])
         self.assertLessEqual(r["slot"]["openedPct"], r["slot"]["openedHigh"])
 
-    def test_too_little_or_too_coarse_movement_is_insufficient(self):
-        self.assertEqual(self.feed([(0, 20), (10, 21), (20, 22)])["status"], "insufficient")
-        # same data at a ~10:1 ratio is still too coarse after integer rounding
-        self.assertEqual(self.feed([(f, 40 + f // 10) for f in range(0, 61, 5)], start=T0 + 43200)["status"],
-                         "insufficient")
-        # 60pp of 5h but weekly moved 2pp: integer rounding makes the ratio indefensible
-        self.assertEqual(self.feed([(0, 20), (30, 21), (60, 22)], start=T0 + 86400)["status"], "insufficient")
+    def test_non_informative_zero_denominator_or_zero_weekly_movement_is_insufficient(self):
+        # Zero denominator (5h didn't move)
+        self.assertEqual(self.feed([(10, 20), (10, 25)], src="claude")["status"], "insufficient")
+        # Zero weekly movement
+        self.assertEqual(self.feed([(0, 20), (50, 20)], src="codex")["status"], "insufficient")
+        # 1pp integer weekly move is indistinguishable from 0 after +-0.5pp rounding at both ends
+        self.assertEqual(self.feed([(0, 20), (10, 21)], src="cursor")["status"], "insufficient")
+        # 60pp of 5h with 2pp weekly movement on a fresh pool is informative (lower bound > 0) as preliminary
+        r = self.feed([(0, 20), (30, 21), (60, 22)], src="grok")
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["confidence"], "preliminary")
+        self.assertGreater(r["slotLow"], 0)
 
     def test_reset_inside_identity_and_changed_reset_start_new_segments(self):
         self.feed([(0, 20), (30, 23), (60, 26)])
@@ -219,7 +250,8 @@ class ActivityCollectorTests(unittest.TestCase):
         segs = list(json.loads(read(self.cfg["activityStateFile"]))["pairs"].values())[0]["segs"]
         self.assertEqual(len(segs), 2)
         self.assertEqual(segs[-1]["a"][1:], [0, 26])
-        self.assertEqual(r["status"], "insufficient")
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["confidence"], "preliminary")
 
     def test_plan_change_does_not_mix_ratios(self):
         self.feed([(f, 20 + f // 10) for f in range(0, 61, 10)], plan="plus")
@@ -472,10 +504,10 @@ const store = {%(store)s};
 const localStorage = {getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }};
 const fetch = () => new Promise(() => {});
 const setInterval = () => {};
-function element() {
-  return {children: [], style: {}, className: "",
+function element(tag) {
+  return {tag, children: [], style: {}, className: "", hidden: false, attrs: {},
     append(...n) { this.children.push(...n); }, replaceChildren() { this.children = []; },
-    setAttribute() {}};
+    setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] ?? null; }};
 }
 const elements = new Map();
 const document = {documentElement: {}, createElement: element, addEventListener() {},
@@ -490,29 +522,50 @@ const five = (used, resetIn) => ({id: "five_hour", label: "Session", usedPct: us
   resetsAt: resetIn == null ? null : _iso(_now + resetIn), durationSeconds: 18000});
 const weekly = used => ({id: "weekly", label: "Weekly", usedPct: used, remainingPct: 100 - used,
   resetsAt: _iso(_now + 50 * H), durationSeconds: 604800});
-const ruler = {status: "ok", fiveHourId: "five_hour", weeklyId: "weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
+const ruler = {status: "ok", confidence: "precise", fiveHourId: "five_hour", weeklyId: "weekly",
+  slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
   slot: {openedPct: 27, openedLow: 26.5, openedHigh: 27.5, basis: "measured"}};
+const prelimRuler = {status: "ok", confidence: "preliminary", fiveHourId: "five_hour", weeklyId: "weekly",
+  slotPct: 10, slotLow: 4.762, slotHigh: 15.789,
+  slot: {openedPct: 20, openedLow: 19.42, openedHigh: 20.5, basis: "measured"}};
 // 5h window started 2h ago (3h left): 40% elapsed.
-const acct = {key: "claude", name: "Claude", status: "available", successfulAt: _iso(_now - 120000),
+const acct = {key: "claude", source: "claude", name: "Claude", status: "available", successfulAt: _iso(_now - 120000),
   activity: {running: 2, ruler}, windows: [five(30, 3 * H), weekly(30)]};
-const ag = {key: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
+// Reversed provider order (observed live AGY payload): gemini-weekly, gemini-5h, 3p-weekly, 3p-5h
+const ag = {key: "antigravity", source: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
   activity: {running: 0, rulers: [
-    {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly", slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
+    {status: "ok", confidence: "precise", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly",
+     slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
      slot: {openedPct: 12, openedLow: 11.5, openedHigh: 12.5, basis: "measured"}},
     {status: "unavailable", fiveHourId: "3p-5h", weeklyId: "3p-weekly"},
   ]},
-  windows: [{...five(20, 1 * H), id: "gemini-5h"}, {...weekly(16), id: "gemini-weekly"},
-            {...five(0, null), id: "3p-5h"}, {...weekly(30), id: "3p-weekly"}]};
-const agBoth = {key: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
+  windows: [{...weekly(16), id: "gemini-weekly", label: "Gemini · Weekly"},
+            {...five(20, 1 * H), id: "gemini-5h", label: "Gemini · 5h"},
+            {...weekly(30), id: "3p-weekly", label: "Claude and GPT · Weekly"},
+            {...five(0, null), id: "3p-5h", label: "Claude and GPT · 5h"}]};
+const agBoth = {key: "antigravity", source: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
   activity: {running: 1, rulers: [
-    {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly", slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
+    {status: "ok", confidence: "precise", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly",
+     slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
      slot: {openedPct: 10, openedLow: 9.5, openedHigh: 10.5, basis: "measured"}},
-    {status: "ok", fiveHourId: "3p-5h", weeklyId: "3p-weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
-     slot: {openedPct: 30, openedLow: 29.5, openedHigh: 30.5, basis: "measured"}},
+    {status: "ok", confidence: "preliminary", fiveHourId: "3p-5h", weeklyId: "3p-weekly",
+     slotPct: 10, slotLow: 4.762, slotHigh: 15.789,
+     slot: {openedPct: 30, openedLow: 29.4, openedHigh: 30.5, basis: "measured"}},
   ]},
-  windows: [{...five(25, 2 * H), id: "gemini-5h"}, {...weekly(15), id: "gemini-weekly"},
-            {...five(50, 3 * H), id: "3p-5h"}, {...weekly(35), id: "3p-weekly"}]};
-const dupRuler = {key: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
+  windows: [{...weekly(15), id: "gemini-weekly"}, {...five(25, 2 * H), id: "gemini-5h"},
+            {...weekly(35), id: "3p-weekly"}, {...five(50, 3 * H), id: "3p-5h"}]};
+const agPartialUnknown = {key: "antigravity", source: "antigravity", name: "Antigravity", status: "available",
+  successfulAt: _iso(_now), activity: {running: 0, ruler: {status: "ambiguous"}},
+  windows: [{id: "extra-top", label: "Extra Top", usedPct: 5, remainingPct: 95, durationSeconds: 86400},
+            {...weekly(30), id: "3p-weekly", label: "Claude and GPT · Weekly"},
+            {id: "extra-mid", label: "Extra Mid", usedPct: 15, remainingPct: 85, durationSeconds: 86400},
+            {...weekly(16), id: "gemini-weekly", label: "Gemini · Weekly"},
+            {...five(20, 1 * H), id: "gemini-5h", label: "Gemini · 5h"},
+            {id: "extra-bot", label: "Extra Bot", usedPct: 25, remainingPct: 75, durationSeconds: 86400}]};
+const nonAgyReversed = {key: "other", source: "other", name: "Other", status: "available", successfulAt: _iso(_now),
+  windows: [{...weekly(16), id: "gemini-weekly"}, {...five(20, 1 * H), id: "gemini-5h"},
+            {...weekly(30), id: "3p-weekly"}, {...five(0, null), id: "3p-5h"}]};
+const dupRuler = {key: "antigravity", source: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
   activity: {running: 0, rulers: [
     {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly", slotPct: 20, slotLow: 19.2, slotHigh: 20.8},
     {status: "ok", fiveHourId: "3p-5h", weeklyId: "gemini-weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4},
@@ -521,10 +574,13 @@ const dupRuler = {key: "antigravity", name: "Antigravity", status: "available", 
 const meta = (t = _now) => ({version: 2, sampledAt: _iso(t)});
 const docs = {
   fresh: {generatedAt: _iso(_now), activity: meta(_now - 60000),
-          accounts: [acct, {key: "codex", name: "Codex", status: "available", successfulAt: _iso(_now),
+          accounts: [acct, {key: "codex", source: "codex", name: "Codex", status: "available", successfulAt: _iso(_now),
                             activity: {running: 0, ruler: {status: "insufficient"}},
                             windows: [five(10, 4 * H), weekly(20)]}, ag]},
+  prelim: {generatedAt: _iso(_now), activity: meta(_now - 60000),
+           accounts: [{...acct, windows: [five(20, 3 * H), weekly(22)], activity: {running: 1, ruler: prelimRuler}}]},
   agBoth: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [agBoth]},
+  agOrder: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [ag, agPartialUnknown, nonAgyReversed]},
   dupRuler: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [dupRuler]},
   stale: {generatedAt: _iso(_now), activity: meta(_now - 200000), accounts: [acct]},
   future: {generatedAt: _iso(_now), activity: meta(_now + 600000),
@@ -537,30 +593,58 @@ const docs = {
   contradict: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
           ruler: {...ruler, slot: {openedPct: 5, openedLow: 4.5, openedHigh: 5.5, basis: "derived"}}}}]},
   wide: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
-          ruler: {...ruler, slotLow: 6, slotHigh: 14, slot: undefined}}}]},
+          ruler: {...ruler, confidence: "preliminary", slotLow: 6, slotHigh: 14, slot: undefined}}}]},
   edge: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, windows: [five(30, 3 * H), weekly(96)],
           activity: {running: 1, ruler: {...ruler, slot: {openedPct: 95, openedLow: 94.5, openedHigh: 95.5,
           basis: "measured"}}}}]},
+  v2NoConf: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
+          ruler: {status: "ok", fiveHourId: "five_hour", weeklyId: "weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4}}}]},
   v1: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now), deltaMinutes: 15},
           accounts: [{...acct, activity: {running: 1, windows: [{id: "five_hour", delta15m: 3.25, status: "ok"}]}}]},
-  legacy: {generatedAt: _iso(_now), accounts: [{key: "claude", name: "Claude", status: "available",
+  legacy: {generatedAt: _iso(_now), accounts: [{key: "claude", source: "claude", name: "Claude", status: "available",
           windows: [five(20, 1 * H)]}]},
 };
-const flat = n => [n.textContent ?? "", ...(n.children || []).map(flat)].join("|");
+const flatVisible = n => n.hidden ? "" : [n.textContent ?? "", ...(n.children || []).map(flatVisible)].join("|");
+const flatAll = n => [n.textContent ?? "", ...(n.children || []).map(flatAll)].join("|");
 const nodes = (n, acc = []) => { acc.push(n); (n.children || []).forEach(c => nodes(c, acc)); return acc; };
 const shapes = () => nodes(elements.get("app")).filter(n => /\\b(cut|pace|slot|stripe)\\b/.test(n.className))
   .map(n => n.className + "@" + n.style.left + (n.style.width ? "+" + n.style.width : ""));
+const rowIds = card => nodes(card).filter(n => n.attrs && n.attrs["data-window-id"]).map(n => n.attrs["data-window-id"]);
+const rowPairs = card => nodes(card).filter(n => n.attrs && n.attrs["data-window-id"]).map(n => {
+  const lbl = nodes(n).find(c => c.className === "row-label");
+  const pct = nodes(n).find(c => c.className === "row-pct");
+  return [n.attrs["data-window-id"], lbl ? lbl.textContent : "", pct ? pct.textContent : ""];
+});
 const out = {};
 for (const [k, d] of Object.entries(docs)) {
+  openPools.clear();
   render(d);
-  out[k] = {cards: elements.get("app").children.map(flat), meta: elements.get("meta").textContent, shapes: shapes()};
+  const cards = elements.get("app").children;
+  const closed = cards.map(flatVisible);
+  const toggles = nodes(elements.get("app")).filter(n => /\\bact-toggle\\b/.test(n.className));
+  const toggleInfo = toggles.map(b => ({text: b.textContent, cls: b.className, expanded: b.attrs["aria-expanded"], label: b.attrs["aria-label"]}));
+  toggles.forEach(b => b.onclick && b.onclick());
+  const opened = cards.map(flatVisible);
+  const afterToggleExpanded = toggles.map(b => b.attrs["aria-expanded"]);
+  out[k] = {
+    closed, opened, meta: elements.get("meta").textContent, shapes: shapes(),
+    toggles: toggleInfo, afterToggleExpanded,
+    rowIds: cards.map(rowIds), rowPairs: cards.map(rowPairs),
+  };
 }
 out.btn = elements.get("modeActivity").textContent;
 out.activeBtn = elements.get("modeActivity").className;
 document.getElementById("modePaseo").onclick();
 out.savedMode = store["paseo-usage-mode"];
-render(docs.fresh);
-out.afterToggle = {cards: elements.get("app").children.map(flat), shapes: shapes()};
+openPools.clear();
+render(docs.agOrder);
+out.nativeOrder = {
+  cards: elements.get("app").children.map(flatVisible),
+  rowIds: elements.get("app").children.map(rowIds),
+  rowPairs: elements.get("app").children.map(rowPairs),
+  shapes: shapes(),
+  toggles: nodes(elements.get("app")).filter(n => /\\bact-toggle\\b/.test(n.className)).length,
+};
 console.log(JSON.stringify(out));
 """
 
@@ -581,18 +665,44 @@ class ActivityRenderTests(unittest.TestCase):
 
     def test_default_mode_is_original(self):
         out = self.run_js("en")
-        joined = " ".join(out["fresh"]["cards"])
+        joined = " ".join(out["fresh"]["closed"])
         for word in ("BG", "pp", "elapsed", "full 5h"):
             self.assertNotIn(word, joined)
         self.assertEqual(out["fresh"]["shapes"], [])
+        self.assertEqual(out["fresh"]["toggles"], [])
         self.assertEqual(out["activeBtn"], "btn")
+        # AGY window display order contract applies in native view too
+        self.assertEqual(out["agOrder"]["rowIds"][0], ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"])
+        self.assertEqual(out["agOrder"]["rowPairs"][0], [
+            ["gemini-5h", "Gemini · 5h", "80% left"],
+            ["gemini-weekly", "Gemini · Weekly", "84% left"],
+            ["3p-5h", "Claude and GPT · 5h", "100% left"],
+            ["3p-weekly", "Claude and GPT · Weekly", "70% left"],
+        ])
+        self.assertEqual(out["agOrder"]["rowIds"][1],
+                         ["extra-top", "gemini-5h", "extra-mid", "gemini-weekly", "3p-weekly", "extra-bot"])
+        self.assertEqual(out["agOrder"]["rowIds"][2],
+                         ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"])
 
     def test_activity_mode_en(self):
         out = self.run_js("en", '"paseo-usage-mode": "activity"')
-        claude, codex, ag = out["fresh"]["cards"]
-        self.assertIn("|BG 2|", claude)
+        # Default closed view is visually clean: no redundant elapsed/slot footer text
+        closed_all = " ".join(out["fresh"]["closed"])
+        self.assertIn("|BG 2|", out["fresh"]["closed"][0])
+        self.assertIn("|BG 0|", out["fresh"]["closed"][1])
+        for hidden_text in ("elapsed", "full 5h", "pp weekly", "Observed"):
+            self.assertNotIn(hidden_text, closed_all)
+        # One disclosure toggle per pool, all default closed, all open on click
+        self.assertEqual(len(out["fresh"]["toggles"]), 4)  # claude, codex, ag-gemini, ag-3p
+        self.assertTrue(all(t["expanded"] == "false" for t in out["fresh"]["toggles"]))
+        self.assertTrue(all(v == "true" for v in out["fresh"]["afterToggleExpanded"]))
+        # Opened details reveal elapsed comparison, weekly bounds, opening, remaining, freshness
+        claude, codex, ag = out["fresh"]["opened"]
         self.assertIn("40% of 5h elapsed · 30% used", claude)
-        self.assertIn("1 full 5h ≈ 10pp weekly · this 5h 3 of 10pp · 6.7–7.3 full 5h left", claude)
+        self.assertIn("1 full 5h ≈ 10pp weekly (9.6–10.4pp)", claude)
+        self.assertIn("this 5h 3 of 10pp · opened 27% (26.5–27.5%)", claude)
+        self.assertIn("6.7–7.3 full 5h left", claude)
+        self.assertIn("Observed 2m ago", claude)
         self.assertNotIn("15m", claude)
         shapes = out["fresh"]["shapes"]
         paces = [float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("pace@")]
@@ -602,68 +712,95 @@ class ActivityRenderTests(unittest.TestCase):
         # claude cuts (10) + antigravity gemini-weekly cuts (5 at 8, 28, 48, 68, 88)
         cuts = sorted(float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("cut@"))
         self.assertEqual(cuts, [3, 8, 13, 23, 28, 33, 43, 48, 53, 63, 68, 73, 83, 88, 93])
-        # insufficient ratio: plain weekly bar, 5h benchmark still shown
+        # insufficient ratio: plain weekly bar, detail explains gathering evidence
         self.assertIn("20% of 5h elapsed · 10% used", codex)
-        self.assertNotIn("full 5h", codex)
-        self.assertIn("|BG 0|", codex)
-        # multi-pair antigravity: gemini-weekly shows measured ruler + slot, 3p-weekly stays plain
+        self.assertIn("Weekly ruler: gathering evidence", codex)
+        # multi-pair antigravity: AGY order normalized, gemini-weekly shows ruler, 3p-weekly stays plain
+        self.assertEqual(out["fresh"]["rowIds"][2], ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"])
         self.assertIn("80% of 5h elapsed · 20% used", ag)
         self.assertEqual(ag.count("elapsed"), 1)
-        self.assertIn("1 full 5h ≈ 20pp weekly · this 5h 4 of 20pp · ≈4.2 full 5h left", ag)
-        self.assertEqual(ag.count("full 5h ≈"), 1)
+        self.assertIn("1 full 5h ≈ 20pp weekly (19.2–20.8pp)", ag)
+        self.assertIn("this 5h 4 of 20pp · opened 12% (11.5–12.5%)", ag)
+        self.assertIn("≈4.2 full 5h left", ag)
         self.assertIn("stripe@84%+4%", shapes)
         self.assertIn("slot@68%+20%", shapes)
-        # both antigravity pairs measured independently: both weekly bars show their own ruler & slot
-        both_card = out["agBoth"]["cards"][0]
-        self.assertIn("1 full 5h ≈ 20pp weekly · this 5h 5 of 20pp · ≈4.3 full 5h left", both_card)
-        self.assertIn("1 full 5h ≈ 10pp weekly · this 5h 5 of 10pp · 6.3–6.8 full 5h left", both_card)
+        # preliminary one-turn estimate: dashed marks, approx badge on closed toggle, bounds in detail
+        self.assertEqual(out["prelim"]["toggles"][0]["cls"], "act-toggle prelim")
+        self.assertIn("≈", out["prelim"]["toggles"][0]["text"])
+        self.assertTrue(any(s.startswith("cut prelim@") for s in out["prelim"]["shapes"]))
+        self.assertTrue(any(s.startswith("slot prelim@") for s in out["prelim"]["shapes"]))
+        self.assertNotIn("range 5–16pp", out["prelim"]["closed"][0])
+        self.assertIn("Preliminary · 1 full 5h ≈ 10pp weekly (range 5–16pp)", out["prelim"]["opened"][0])
+        self.assertIn("Wide range — narrows as more usage is observed", out["prelim"]["opened"][0])
+        # both antigravity pairs measured independently (one precise, one preliminary)
+        both_card = out["agBoth"]["opened"][0]
+        self.assertIn("1 full 5h ≈ 20pp weekly (19.2–20.8pp)", both_card)
+        self.assertIn("Preliminary · 1 full 5h ≈ 10pp weekly (range 5–16pp)", both_card)
         self.assertIn("stripe@85%+5%", out["agBoth"]["shapes"])
         self.assertIn("slot@70%+20%", out["agBoth"]["shapes"])
         self.assertIn("stripe@65%+5%", out["agBoth"]["shapes"])
-        self.assertIn("slot@60%+10%", out["agBoth"]["shapes"])
+        self.assertIn("slot prelim@60%+10%", out["agBoth"]["shapes"])
+        # AGY order in Activity mode and after toggling back to native Paseo mode
+        self.assertEqual(out["agOrder"]["rowIds"][0], ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"])
+        self.assertEqual(out["agOrder"]["rowIds"][1],
+                         ["extra-top", "gemini-5h", "extra-mid", "gemini-weekly", "3p-weekly", "extra-bot"])
+        self.assertEqual(out["agOrder"]["rowIds"][2], ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"])
         # malformed duplicate weeklyId in rulers is suppressed
-        self.assertNotIn("full 5h", out["dupRuler"]["cards"][0])
+        self.assertNotIn("full 5h", out["dupRuler"]["opened"][0])
         self.assertFalse(any(x.startswith(("cut", "slot", "stripe")) for x in out["dupRuler"]["shapes"]))
         # BG count stale after ~3 missed polls; overlays depend on the observation instead
-        self.assertIn("BG —", out["stale"]["cards"][0])
-        self.assertIn("full 5h", out["stale"]["cards"][0])
+        self.assertIn("BG —", out["stale"]["closed"][0])
+        self.assertIn("full 5h", out["stale"]["opened"][0])
         for case in ("future", "oldObs", "unavailable"):
             with self.subTest(case):
-                self.assertNotIn("elapsed", out[case]["cards"][0])
-                self.assertNotIn("full 5h", out[case]["cards"][0])
+                self.assertEqual(out[case]["toggles"], [])
                 self.assertEqual(out[case]["shapes"], [])
         # 5h reset already passed on a stale card: no fake new window, no footprint; ruler still shown
-        reset = out["fiveReset"]["cards"][0]
+        reset = out["fiveReset"]["opened"][0]
         self.assertNotIn("elapsed", reset)
         self.assertNotIn("this 5h", reset)
         self.assertIn("1 full 5h ≈ 10pp weekly", reset)
         self.assertFalse(any(x.startswith(("slot", "stripe", "pace")) for x in out["fiveReset"]["shapes"]))
         # no opening point: ruler anchored at the current edge, no footprint
-        self.assertNotIn("this 5h", out["noSlot"]["cards"][0])
+        self.assertNotIn("this 5h", out["noSlot"]["opened"][0])
         self.assertIn("cut@60%", out["noSlot"]["shapes"])
-        self.assertNotIn("this 5h", out["contradict"]["cards"][0])
+        self.assertNotIn("this 5h", out["contradict"]["opened"][0])
         # slot box near the full end is clipped to the bar, not shifted
         self.assertIn("slot@0%+5%", out["edge"]["shapes"])
         # wide bounds: shown as a range, slot equivalents withheld
-        self.assertIn("1 full 5h ≈ 6–14pp weekly", out["wide"]["cards"][0])
-        self.assertNotIn("full 5h left", out["wide"]["cards"][0])
+        self.assertIn("Preliminary · 1 full 5h ≈ 10pp weekly (range 6–14pp)", out["wide"]["opened"][0])
+        self.assertNotIn("full 5h left", out["wide"]["opened"][0])
+        # v2 payload without confidence field defaults to solid precise
+        self.assertTrue(any(s.startswith("cut@") for s in out["v2NoConf"]["shapes"]))
+        self.assertFalse(any("prelim" in s for s in out["v2NoConf"]["shapes"]))
         # old v1 payload: no stripe, no ruler, no crash
-        self.assertNotIn("3.25", out["v1"]["cards"][0])
-        self.assertNotIn("full 5h", out["v1"]["cards"][0])
+        self.assertNotIn("3.25", out["v1"]["opened"][0])
+        self.assertNotIn("full 5h", out["v1"]["opened"][0])
         self.assertIn("Activity data unavailable", out["legacy"]["meta"])
-        self.assertIn("BG —", out["legacy"]["cards"][0])
+        self.assertIn("BG —", out["legacy"]["closed"][0])
         self.assertEqual(out["btn"], "Activity")
         self.assertEqual(out["activeBtn"], "btn active")
         self.assertEqual(out["savedMode"], "paseo")
-        self.assertNotIn("BG", " ".join(out["afterToggle"]["cards"]))
-        self.assertEqual(out["afterToggle"]["shapes"], [])
+        # Toggling back to native Paseo mode removes all Activity elements while preserving AGY order
+        self.assertNotIn("BG", " ".join(out["nativeOrder"]["cards"]))
+        self.assertEqual(out["nativeOrder"]["shapes"], [])
+        self.assertEqual(out["nativeOrder"]["toggles"], 0)
+        self.assertEqual(out["nativeOrder"]["rowIds"][0], ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"])
+        self.assertEqual(out["nativeOrder"]["rowIds"][1],
+                         ["extra-top", "gemini-5h", "extra-mid", "gemini-weekly", "3p-weekly", "extra-bot"])
+        self.assertEqual(out["nativeOrder"]["rowIds"][2], ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"])
 
     def test_activity_mode_ko(self):
         out = self.run_js("ko-KR", '"paseo-usage-mode": "activity"')
-        claude = out["fresh"]["cards"][0]
-        self.assertIn("|BG 2개|", claude)
+        self.assertIn("|BG 2개|", out["fresh"]["closed"][0])
+        self.assertNotIn("경과", out["fresh"]["closed"][0])
+        claude = out["fresh"]["opened"][0]
         self.assertIn("5시간 중 40% 경과 · 30% 사용", claude)
-        self.assertIn("5시간 1회분 ≈ 주간 10%p · 이번 5시간 3/10%p · 5시간 6.7–7.3회분 남음", claude)
+        self.assertIn("5시간 1회분 ≈ 주간 10%p (9.6–10.4%p)", claude)
+        self.assertIn("이번 5시간 3/10%p · 시작점 27% (26.5–27.5%)", claude)
+        self.assertIn("5시간 6.7–7.3회분 남음", claude)
+        self.assertIn("관측 2분 전", claude)
+        self.assertIn("초기 추정 · 5시간 1회분 ≈ 주간 10%p (범위 5–16%p)", out["prelim"]["opened"][0])
         self.assertEqual(out["btn"], "활동")
 
     def test_narrow_width_layout_rules(self):

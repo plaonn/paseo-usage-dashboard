@@ -116,8 +116,9 @@
     font-size: 13.5px;
     margin-bottom: 6px;
   }
-  .row-label { font-weight: 500; }
-  .row-pct { font-variant-numeric: tabular-nums; font-weight: 500; }
+  .row-label { font-weight: 500; min-width: 0; }
+  .row-right { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+  .row-pct { font-variant-numeric: tabular-nums; font-weight: 500; white-space: nowrap; }
   span.bar { display: block; }
   .bar { height: 6px; background: var(--track); border-radius: 999px; overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
@@ -152,17 +153,47 @@
   .meter { position: relative; display: block; }
   .meter .bar { position: relative; }
   .bar i.cut { position: absolute; border-radius: 0; top: 0; bottom: 0; height: auto; width: 2px; margin-left: -1px; background: var(--card); }
+  .bar i.cut.prelim { background: repeating-linear-gradient(to bottom, var(--card) 0 2px, transparent 2px 4px); opacity: 0.75; }
   .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px;
     background: var(--fg); border-radius: 1px; }
   .slot { position: absolute; top: -3px; bottom: -3px; border: 1px solid var(--fg);
     border-radius: 3px; opacity: 0.8; }
+  .slot.prelim { border-style: dashed; opacity: 0.65; }
   .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
     background: repeating-linear-gradient(115deg, #b7becb 0 2px, #555e70 2px 4px); }
-  .act-sub { color: var(--dim); font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .act-toggle {
+    background: var(--pill);
+    color: var(--dim);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 7px;
+    font-size: 11px;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .act-toggle:hover, .act-toggle[aria-expanded="true"] { color: var(--fg); border-color: #4a4e57; }
+  .act-toggle.prelim { color: var(--warning); }
+  .act-detail {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--dim);
+    font-size: 12px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .act-detail[hidden] { display: none; }
+  .act-detail-line + .act-detail-line { margin-top: 3px; }
   @media (forced-colors: active) {
     .bar i.stripe { forced-color-adjust: none; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
     .pace { background: CanvasText; }
     .slot { border-color: CanvasText; }
+    .act-toggle, .act-detail { border-color: CanvasText; }
   }
   @media (max-width: 420px) {
     header { flex-wrap: wrap; }
@@ -208,8 +239,11 @@ const FIVE_HOUR_S = 18000;
 const WEEK_S = 604800;
 const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
 const FUTURE_SKEW_MS = 60000;
+const AGY_WINDOW_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
+const AGY_POOLS = [["gemini", "gemini-5h", "gemini-weekly"], ["3p", "3p-5h", "3p-weekly"]];
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
 let lastDoc = null;
+const openPools = new Set();
 
 const T = IS_KO ? {
   lang: "ko",
@@ -222,9 +256,22 @@ const T = IS_KO ? {
   runningNA: "BG —",
   runningNATip: "실행 중인 BG 수를 확인할 수 없음",
   elapsed: (e, u) => "5시간 중 " + e + "% 경과" + (u == null ? "" : " · " + u + "% 사용"),
-  slot: s => "5시간 1회분 ≈ 주간 " + s + "%p",
+  slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
+  slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (범위 " + lo + "–" + hi + "%p)",
+  prelimNote: "관측이 쌓일수록 오차 범위가 좁혀짐",
   slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p",
+  openedMeasured: (o, lo, hi) => "시작점 " + o + "% (" + lo + "–" + hi + "%)",
+  openedDerived: (o, lo, hi) => "추정 시작점 ≈" + o + "% (" + lo + "–" + hi + "%)",
   slotsLeft: n => "5시간 " + n + "회분 남음",
+  rulerStatus: s => ({
+    insufficient: "주간 눈금: 관측 축적 중 (표시할 변화량 부족)",
+    inconsistent: "주간 눈금: 구간 비율 불일치로 보류",
+    ambiguous: "주간 눈금: 창 구성이 모호해 보류",
+    unavailable: "주간 눈금: 현재 창 정보 없음",
+    unpaired: "주간 눈금: 짝지을 5시간 창 없음",
+  }[s] || "주간 눈금: 아직 측정되지 않음"),
+  observedAgo: x => "관측 " + x,
+  detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
   activityMissing: "활동 데이터 없음",
   done: "완료",
   updated: x => "마지막 갱신 " + x,
@@ -264,9 +311,22 @@ const T = IS_KO ? {
   runningNA: "BG —",
   runningNATip: "Running BG count unavailable",
   elapsed: (e, u) => e + "% of 5h elapsed" + (u == null ? "" : " · " + u + "% used"),
-  slot: s => "1 full 5h ≈ " + s + "pp weekly",
+  slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
+  slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (range " + lo + "–" + hi + "pp)",
+  prelimNote: "Wide range — narrows as more usage is observed",
   slotNow: (a, s) => "this 5h " + a + " of " + s + "pp",
+  openedMeasured: (o, lo, hi) => "opened " + o + "% (" + lo + "–" + hi + "%)",
+  openedDerived: (o, lo, hi) => "estimated opening ~" + o + "% (" + lo + "–" + hi + "%)",
   slotsLeft: n => n + " full 5h left",
+  rulerStatus: s => ({
+    insufficient: "Weekly ruler: gathering evidence",
+    inconsistent: "Weekly ruler: withheld (inconsistent segments)",
+    ambiguous: "Weekly ruler: withheld (ambiguous window layout)",
+    unavailable: "Weekly ruler: unavailable for current window",
+    unpaired: "Weekly ruler: no paired 5h window",
+  }[s] || "Weekly ruler: not yet measured"),
+  observedAgo: x => "Observed " + x,
+  detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
   activityMissing: "Activity data unavailable",
   done: "Done",
   updated: x => "Updated " + x,
@@ -356,6 +416,35 @@ function fiveHourElapsed(w, nowMs) {
   return Math.min(1, elapsed / (FIVE_HOUR_S * 1000));
 }
 
+function accountSource(a) {
+  return (a && (a.source || String(a.key || "").split("#")[0])) || "";
+}
+
+// Normalize only verified AGY pairs (Gemini 5h->wk, then 3p 5h->wk); preserve unknown
+// windows in their original positions and leave non-AGY providers untouched.
+function displayWindows(a) {
+  const list = (a && a.windows) || [];
+  if (accountSource(a) !== "antigravity") return list;
+  const seen = new Set();
+  const slots = [];
+  const known = [];
+  for (let i = 0; i < list.length; i++) {
+    const w = list[i];
+    const id = w && w.id;
+    if (id && AGY_WINDOW_ORDER.includes(id)) {
+      if (seen.has(id)) return list;   // duplicate known ID: do not reorder
+      seen.add(id);
+      slots.push(i);
+      known.push(w);
+    }
+  }
+  if (!known.length) return list;
+  known.sort((x, y) => AGY_WINDOW_ORDER.indexOf(x.id) - AGY_WINDOW_ORDER.indexOf(y.id));
+  const out = list.slice();
+  for (let i = 0; i < slots.length; i++) out[slots[i]] = known[i];
+  return out;
+}
+
 function accountRulers(a) {
   const act = a && a.activity;
   if (!act || typeof act !== "object") return [];
@@ -363,17 +452,31 @@ function accountRulers(a) {
   return act.ruler ? [act.ruler] : [];
 }
 
-function validRuler(a, w, nowMs) {
-  if (w.durationSeconds !== WEEK_S || !w.id) return null;
+function rulerForWeekly(a, w) {
+  if (!w || w.durationSeconds !== WEEK_S || !w.id) return null;
   if ((a.windows || []).filter(x => x && x.id === w.id).length !== 1) return null;
-  const matches = accountRulers(a).filter(r => r && r.weeklyId === w.id);
-  if (matches.length !== 1) return null;
-  const r = matches[0];
-  if (r.status !== "ok" || typeof r.fiveHourId !== "string" || !r.fiveHourId) return null;
+  const list = accountRulers(a);
+  const byId = list.filter(r => r && r.weeklyId === w.id);
+  if (byId.length === 1) return byId[0];
+  if (byId.length > 1) return null;
+  // Single account-level status object (e.g. {status: "insufficient"}) without weeklyId
+  if (list.length === 1 && list[0] && !list[0].weeklyId && list[0].status && list[0].status !== "ok") {
+    return list[0];
+  }
+  return null;
+}
+
+function validRuler(a, w, nowMs) {
+  const r = rulerForWeekly(a, w);
+  if (!r || r.status !== "ok" || r.weeklyId !== w.id || typeof r.fiveHourId !== "string" || !r.fiveHourId) return null;
   if (!(Date.parse(w.resetsAt || "") > nowMs)) return null;
   if (![r.slotPct, r.slotLow, r.slotHigh].every(num) ||
       !(0 < r.slotLow && r.slotLow <= r.slotPct && r.slotPct <= r.slotHigh && r.slotHigh <= 100)) return null;
   return r;
+}
+
+function isPreliminary(r) {
+  return Boolean(r && r.confidence === "preliminary");
 }
 
 function currentSlot(a, r, weeklyUsed, nowMs) {
@@ -384,12 +487,13 @@ function currentSlot(a, r, weeklyUsed, nowMs) {
   if (!(s.openedLow <= s.openedPct && s.openedPct <= s.openedHigh && s.openedPct >= 0)) return null;
   const actual = weeklyUsed - s.openedPct;
   if (actual < -1 || actual > r.slotHigh + 1) return null;   // contradicts the measured ratio
-  return { opened: s.openedPct, actual: Math.max(0, actual) };
+  const tight = (s.openedHigh - s.openedLow) <= 0.5 * r.slotPct;
+  return { opened: s.openedPct, openedLow: s.openedLow, openedHigh: s.openedHigh,
+           basis: s.basis, actual: Math.max(0, actual), tight };
 }
 
-function fmtSlotPct(r) {
-  return (r.slotHigh - r.slotLow) / r.slotPct <= 0.1
-    ? r1(r.slotPct) : Math.round(r.slotLow) + "–" + Math.round(r.slotHigh);
+function fmtBound(v, prelim) {
+  return prelim ? String(Math.round(v)) : r1(v);
 }
 
 function fmtSlotsLeft(rem, r) {
@@ -399,10 +503,46 @@ function fmtSlotsLeft(rem, r) {
   return null;
 }
 
-// Activity-only overlays. Returns {meter, lines}; the native bar is left untouched otherwise.
-function activityMeter(bar, a, w, remaining, st, tr) {
-  const lines = [];
-  if (!liveCard(a, st)) return { meter: bar, lines };
+// Group windows into logical pools (one disclosure per pool) using verified IDs only.
+function accountPools(a, windows) {
+  const pools = [];
+  const used = new Set();
+  if (accountSource(a) === "antigravity") {
+    for (const [id, fId, wId] of AGY_POOLS) {
+      const five = windows.find(w => w && w.id === fId) || null;
+      const week = windows.find(w => w && w.id === wId) || null;
+      if (five || week) {
+        if (five) used.add(five);
+        if (week) used.add(week);
+        const last = week || five;
+        pools.push({ id, label: (week || five).label || id, five, week, anchor: last });
+      }
+    }
+  } else {
+    const fives = windows.filter(w => w && w.durationSeconds === FIVE_HOUR_S);
+    const weeks = windows.filter(w => w && w.durationSeconds === WEEK_S);
+    if (fives.length === 1 && weeks.length === 1) {
+      used.add(fives[0]);
+      used.add(weeks[0]);
+      const idxF = windows.indexOf(fives[0]), idxW = windows.indexOf(weeks[0]);
+      pools.push({ id: "main", label: a.name || "Pool", five: fives[0], week: weeks[0],
+                   anchor: idxW >= idxF ? weeks[0] : fives[0] });
+    }
+  }
+  for (const w of windows) {
+    if (!w || used.has(w)) continue;
+    if (w.durationSeconds === FIVE_HOUR_S) {
+      pools.push({ id: w.id || "5h", label: w.label || w.id || "5h", five: w, week: null, anchor: w });
+    } else if (w.durationSeconds === WEEK_S) {
+      pools.push({ id: w.id || "wk", label: w.label || w.id || "Weekly", five: null, week: w, anchor: w });
+    }
+  }
+  return pools;
+}
+
+// Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
+function activityMeter(bar, a, w, remaining, st) {
+  if (!liveCard(a, st)) return bar;
   const meter = el("div", "meter");
   meter.append(bar);
   const used = num(remaining) ? 100 - remaining : null;
@@ -411,32 +551,72 @@ function activityMeter(bar, a, w, remaining, st, tr) {
     const mark = pos(el("span", "pace"), 100 - e * 100);
     mark.setAttribute("aria-hidden", "true");
     meter.append(mark);
-    lines.push(tr.elapsed(Math.round(e * 100), used == null ? null : Math.round(used)));
   }
   const r = num(remaining) ? validRuler(a, w, st.nowMs) : null;
   if (r) {
+    const prelim = isPreliminary(r);
     const slot = currentSlot(a, r, used, st.nowMs);
-    const anchor = slot ? 100 - slot.opened : remaining;
+    const drawSlot = slot && slot.tight;
+    const anchor = drawSlot ? 100 - slot.opened : remaining;
     if (r.slotPct >= MIN_CUT_PCT) {
       const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
       for (let n = n0; n <= n1; n++) {
         const x = anchor + n * r.slotPct;
-        if (x > 0.5 && x < 99.5 && (slot || n !== 0)) bar.append(pos(el("i", "cut"), x));
+        if (x > 0.5 && x < 99.5 && (drawSlot || n !== 0)) {
+          bar.append(pos(el("i", prelim ? "cut prelim" : "cut"), x));
+        }
       }
     }
-    lines.push(tr.slot(fmtSlotPct(r)));
-    if (slot) {
+    if (drawSlot) {
       const right = 100 - slot.opened;
       bar.append(pos(el("i", "stripe"), right - slot.actual, slot.actual));
-      const box = pos(el("span", "slot"), right - r.slotPct, r.slotPct);
+      const box = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
       box.setAttribute("aria-hidden", "true");
       meter.append(box);
-      lines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct)));
     }
-    const left = fmtSlotsLeft(remaining, r);
-    if (left) lines.push(tr.slotsLeft(left));
   }
-  return { meter, lines };
+  return meter;
+}
+
+// Build per-pool disclosure content (duration comparison, weekly bounds/opening, freshness).
+function poolDetail(a, pool, st, tr) {
+  if (!liveCard(a, st)) return null;
+  const lines = [];
+  let prelim = false;
+  if (pool.five) {
+    const e = fiveHourElapsed(pool.five, st.nowMs);
+    const fUsed = usedPercent(pool.five);
+    if (e != null) lines.push(tr.elapsed(Math.round(e * 100), fUsed == null ? null : Math.round(fUsed)));
+  }
+  if (pool.week) {
+    const wRem = pool.week.remainingPct ?? (pool.week.usedPct == null ? null : 100 - pool.week.usedPct);
+    const rem = wRem == null ? null : clamp(wRem);
+    const wUsed = rem == null ? null : 100 - rem;
+    const r = rem != null ? validRuler(a, pool.week, st.nowMs) : null;
+    if (r) {
+      prelim = isPreliminary(r);
+      const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
+      lines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
+      const slot = currentSlot(a, r, wUsed, st.nowMs);
+      if (slot) {
+        const parts = [tr.slotNow(r1(slot.actual), r1(r.slotPct))];
+        const oFmt = slot.basis === "measured" ? tr.openedMeasured : tr.openedDerived;
+        parts.push(oFmt(r1(slot.opened), r1(slot.openedLow), r1(slot.openedHigh)));
+        lines.push(parts.join(" · "));
+      }
+      const left = fmtSlotsLeft(rem, r);
+      if (left) lines.push(tr.slotsLeft(left));
+      if (prelim) lines.push(tr.prelimNote);
+    } else {
+      const rawRuler = rulerForWeekly(a, pool.week);
+      if (rawRuler && rawRuler.status) lines.push(tr.rulerStatus(rawRuler.status));
+    }
+  }
+  if (!lines.length) return null;
+  const obsIso = a.observedAt || a.successfulAt;
+  const obsTs = Date.parse(obsIso || "");
+  if (Number.isFinite(obsTs)) lines.push(tr.observedAgo(ago(Math.max(0, st.nowMs - obsTs), tr)));
+  return { lines, prelim };
 }
 
 function syncModeButtons() {
@@ -679,13 +859,55 @@ function render(doc) {
     }
 
     const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
-    for (const w of a.windows || []) {
+    const windows = displayWindows(a);
+    const poolByAnchor = new Map();
+    if (activityOn) {
+      for (const pool of accountPools(a, windows)) {
+        const detail = poolDetail(a, pool, actSt, T);
+        if (detail) poolByAnchor.set(pool.anchor, { pool, detail });
+      }
+    }
+    for (const w of windows) {
       const remaining = w.remainingPct ?? (w.usedPct == null ? null : 100 - w.usedPct);
       const rem = remaining == null ? null : Math.max(0, Math.min(100, remaining));
       const row = el("div", "row");
+      if (w.id && row.setAttribute) row.setAttribute("data-window-id", w.id);
       const top = el("div", "row-top");
       top.append(el("span", "row-label", w.label || w.id));
-      top.append(el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem))));
+      const pct = el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem)));
+
+      const anchored = activityOn ? poolByAnchor.get(w) : null;
+      let detailBox = null;
+      if (anchored) {
+        const { pool, detail } = anchored;
+        const poolKey = (a.key || a.source || idx) + ":" + pool.id;
+        const detailId = "act-detail-" + idx + "-" + String(pool.id).replace(/[^a-zA-Z0-9_-]/g, "_");
+        const isOpen = openPools.has(poolKey);
+        const toggleText = open => (detail.prelim ? "≈ " : "") + (open ? "▴" : "▾");
+        const btn = el("button", detail.prelim ? "act-toggle prelim" : "act-toggle", toggleText(isOpen));
+        btn.type = "button";
+        if (btn.setAttribute) {
+          btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+          btn.setAttribute("aria-controls", detailId);
+          btn.setAttribute("aria-label", T.detailToggleLabel(pool.label, detail.prelim));
+        }
+        detailBox = el("div", "act-detail");
+        detailBox.id = detailId;
+        detailBox.hidden = !isOpen;
+        for (const line of detail.lines) detailBox.append(el("div", "act-detail-line", line));
+        btn.onclick = () => {
+          const next = !openPools.has(poolKey);
+          if (next) openPools.add(poolKey); else openPools.delete(poolKey);
+          btn.textContent = toggleText(next);
+          if (btn.setAttribute) btn.setAttribute("aria-expanded", next ? "true" : "false");
+          detailBox.hidden = !next;
+        };
+        const right = el("span", "row-right");
+        right.append(pct, btn);
+        top.append(right);
+      } else {
+        top.append(pct);
+      }
 
       const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
@@ -696,11 +918,10 @@ function render(doc) {
         bar.append(fill);
       }
 
-      const extra = activityOn ? activityMeter(bar, a, w, rem, actSt, T) : null;
-      row.append(top, extra ? extra.meter : bar);
+      row.append(top, activityOn ? activityMeter(bar, a, w, rem, actSt) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) row.append(el("div", "sub", subText));
-      if (extra && extra.lines.length) row.append(el("div", "act-sub", extra.lines.join(" · ")));
+      if (detailBox) row.append(detailBox);
       card.append(row);
     }
 
