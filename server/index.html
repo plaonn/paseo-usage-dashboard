@@ -161,22 +161,16 @@
   .slot.prelim { border-style: dashed; opacity: 0.65; }
   .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
     background: repeating-linear-gradient(115deg, #b7becb 0 2px, #555e70 2px 4px); }
-  .act-toggle {
-    background: var(--pill);
-    color: var(--dim);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 1px 7px;
-    font-size: 11px;
-    line-height: 1.4;
-    cursor: pointer;
-    white-space: nowrap;
-    flex: 0 0 auto;
-  }
-  .act-toggle:hover, .act-toggle[aria-expanded="true"] { color: var(--fg); border-color: #4a4e57; }
-  .act-toggle.prelim { color: var(--warning); }
+  .row.has-pool-popup { position: relative; }
+  .pool-hit { cursor: pointer; border-radius: 4px; }
+  .pool-hit:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
   .act-detail {
-    margin-top: 8px;
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    z-index: 3;
+    margin-top: 4px;
+    box-shadow: 0 6px 18px #0003;
     padding: 8px 10px;
     border-radius: 8px;
     background: var(--bg);
@@ -193,7 +187,7 @@
     .bar i.stripe { forced-color-adjust: none; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
     .pace { background: CanvasText; }
     .slot { border-color: CanvasText; }
-    .act-toggle, .act-detail { border-color: CanvasText; }
+    .act-detail { border-color: CanvasText; }
   }
   @media (max-width: 420px) {
     header { flex-wrap: wrap; }
@@ -244,6 +238,19 @@ const AGY_POOLS = [["gemini", "gemini-5h", "gemini-weekly"], ["3p", "3p-5h", "3p
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
 let lastDoc = null;
 const openPools = new Set();
+function closePoolPopups() {
+  openPools.clear();
+  document.querySelectorAll('.pool-hit[aria-expanded="true"]').forEach(el => {
+    el.setAttribute("aria-expanded", "false");
+    document.getElementById(el.getAttribute("aria-controls")).hidden = true;
+  });
+}
+document.addEventListener("click", ev => {
+  if (!ev.target.closest(".has-pool-popup")) closePoolPopups();
+});
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape") closePoolPopups();
+});
 
 const T = IS_KO ? {
   lang: "ko",
@@ -271,6 +278,7 @@ const T = IS_KO ? {
     unpaired: "주간 눈금: 짝지을 5시간 창 없음",
   }[s] || "주간 눈금: 아직 측정되지 않음"),
   observedAgo: x => "관측 " + x,
+  weakRulerNote: "반올림 오차로 주간 변화가 0일 수 있어 눈금은 표시하지 않아요.",
   detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
   activityMissing: "활동 데이터 없음",
   done: "완료",
@@ -326,6 +334,7 @@ const T = IS_KO ? {
     unpaired: "Weekly ruler: no paired 5h window",
   }[s] || "Weekly ruler: not yet measured"),
   observedAgo: x => "Observed " + x,
+  weakRulerNote: "Rounding allows zero weekly change, so ruler ticks are hidden.",
   detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
   activityMissing: "Activity data unavailable",
   done: "Done",
@@ -466,12 +475,12 @@ function rulerForWeekly(a, w) {
   return null;
 }
 
-function validRuler(a, w, nowMs) {
+function validRuler(a, w, nowMs, allowWeak = false) {
   const r = rulerForWeekly(a, w);
-  if (!r || r.status !== "ok" || r.weeklyId !== w.id || typeof r.fiveHourId !== "string" || !r.fiveHourId) return null;
+  if (!r || (r.status !== "ok" && !(allowWeak && r.status === "weak")) || r.weeklyId !== w.id || typeof r.fiveHourId !== "string" || !r.fiveHourId) return null;
   if (!(Date.parse(w.resetsAt || "") > nowMs)) return null;
   if (![r.slotPct, r.slotLow, r.slotHigh].every(num) ||
-      !(0 < r.slotLow && r.slotLow <= r.slotPct && r.slotPct <= r.slotHigh && r.slotHigh <= 100)) return null;
+      !((r.status === "weak" ? r.slotLow === 0 && r.slotPct > 0 : r.slotLow > 0) && r.slotLow <= r.slotPct && r.slotPct <= r.slotHigh && r.slotHigh <= 100)) return null;
   return r;
 }
 
@@ -592,19 +601,20 @@ function poolDetail(a, pool, st, tr) {
     const wRem = pool.week.remainingPct ?? (pool.week.usedPct == null ? null : 100 - pool.week.usedPct);
     const rem = wRem == null ? null : clamp(wRem);
     const wUsed = rem == null ? null : 100 - rem;
-    const r = rem != null ? validRuler(a, pool.week, st.nowMs) : null;
+    const r = rem != null ? validRuler(a, pool.week, st.nowMs, true) : null;
     if (r) {
       prelim = isPreliminary(r);
       const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
       lines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
-      const slot = currentSlot(a, r, wUsed, st.nowMs);
+      if (r.status === "weak") lines.push(tr.weakRulerNote);
+      const slot = r.status === "weak" ? null : currentSlot(a, r, wUsed, st.nowMs);
       if (slot) {
         const parts = [tr.slotNow(r1(slot.actual), r1(r.slotPct))];
         const oFmt = slot.basis === "measured" ? tr.openedMeasured : tr.openedDerived;
         parts.push(oFmt(r1(slot.opened), r1(slot.openedLow), r1(slot.openedHigh)));
         lines.push(parts.join(" · "));
       }
-      const left = fmtSlotsLeft(rem, r);
+      const left = r.status === "weak" ? null : fmtSlotsLeft(rem, r);
       if (left) lines.push(tr.slotsLeft(left));
       if (prelim) lines.push(tr.prelimNote);
     } else {
@@ -864,7 +874,9 @@ function render(doc) {
     if (activityOn) {
       for (const pool of accountPools(a, windows)) {
         const detail = poolDetail(a, pool, actSt, T);
-        if (detail) poolByAnchor.set(pool.anchor, { pool, detail });
+        if (detail) for (const window of new Set([pool.five, pool.week].filter(Boolean))) {
+          poolByAnchor.set(window, { pool, detail });
+        }
       }
     }
     for (const w of windows) {
@@ -877,37 +889,8 @@ function render(doc) {
       const pct = el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem)));
 
       const anchored = activityOn ? poolByAnchor.get(w) : null;
-      let detailBox = null;
-      if (anchored) {
-        const { pool, detail } = anchored;
-        const poolKey = (a.key || a.source || idx) + ":" + pool.id;
-        const detailId = "act-detail-" + idx + "-" + String(pool.id).replace(/[^a-zA-Z0-9_-]/g, "_");
-        const isOpen = openPools.has(poolKey);
-        const toggleText = open => (detail.prelim ? "≈ " : "") + (open ? "▴" : "▾");
-        const btn = el("button", detail.prelim ? "act-toggle prelim" : "act-toggle", toggleText(isOpen));
-        btn.type = "button";
-        if (btn.setAttribute) {
-          btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-          btn.setAttribute("aria-controls", detailId);
-          btn.setAttribute("aria-label", T.detailToggleLabel(pool.label, detail.prelim));
-        }
-        detailBox = el("div", "act-detail");
-        detailBox.id = detailId;
-        detailBox.hidden = !isOpen;
-        for (const line of detail.lines) detailBox.append(el("div", "act-detail-line", line));
-        btn.onclick = () => {
-          const next = !openPools.has(poolKey);
-          if (next) openPools.add(poolKey); else openPools.delete(poolKey);
-          btn.textContent = toggleText(next);
-          if (btn.setAttribute) btn.setAttribute("aria-expanded", next ? "true" : "false");
-          detailBox.hidden = !next;
-        };
-        const right = el("span", "row-right");
-        right.append(pct, btn);
-        top.append(right);
-      } else {
-        top.append(pct);
-      }
+      const content = anchored ? el("div", "pool-hit") : row;
+      top.append(pct);
 
       const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
@@ -918,10 +901,36 @@ function render(doc) {
         bar.append(fill);
       }
 
-      row.append(top, activityOn ? activityMeter(bar, a, w, rem, actSt) : bar);
+      content.append(top, activityOn ? activityMeter(bar, a, w, rem, actSt) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
-      if (subText) row.append(el("div", "sub", subText));
-      if (detailBox) row.append(detailBox);
+      if (subText) content.append(el("div", "sub", subText));
+      if (anchored) {
+        row.classList.add("has-pool-popup");
+        const { pool, detail } = anchored;
+        const detailId = "act-detail-" + idx + "-" + windows.indexOf(w);
+        content.setAttribute("role", "button");
+        content.tabIndex = 0;
+        content.setAttribute("aria-controls", detailId);
+        content.setAttribute("aria-label", T.detailToggleLabel(w.label || pool.label, detail.prelim));
+        const popup = el("div", "act-detail");
+        popup.id = detailId;
+        for (const line of detail.lines) popup.append(el("div", "act-detail-line", line));
+        function reveal(open) {
+          content.setAttribute("aria-expanded", open ? "true" : "false");
+          popup.hidden = !open;
+        }
+        function toggle() {
+          const wasOpen = !popup.hidden;
+          closePoolPopups();
+          if (!wasOpen) { openPools.add(detailId); reveal(true); }
+        }
+        reveal(openPools.has(detailId));
+        content.onclick = toggle;
+        content.onkeydown = (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); }
+        };
+        row.append(content, popup);
+      }
       card.append(row);
     }
 

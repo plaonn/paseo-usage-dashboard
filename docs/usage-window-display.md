@@ -33,3 +33,16 @@ stable IDs in both views: `gemini-5h, gemini-weekly, 3p-5h, 3p-weekly`.
 Include an incomplete/unknown-window fixture and an unrelated provider
 fixture. The same data must remain associated with each window after
 reordering. A textual rule alone does not replace these checks.
+
+## Activity details and rounding
+
+The existing 5-hour and weekly rows open a popup for their logical pool on click,
+tap, Enter, or Space. Escape and outside clicks close it. This keeps the ordinary
+card layout intact instead of adding a disclosure pill or shifting adjacent rows.
+
+If both displayed observations increased and the 5-hour increase is larger than
+its rounding uncertainty, a weekly increase that could still be zero can be
+shown as a broad preliminary interval in the popup. It does not draw ticks or
+imply a slot count: dividing by its zero lower bound would falsely imply a
+bounded number of slots. Flat, contradictory, and unavailable observations do
+not produce estimates.

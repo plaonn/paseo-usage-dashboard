@@ -230,7 +230,11 @@ class ActivityCollectorTests(unittest.TestCase):
         # Zero weekly movement
         self.assertEqual(self.feed([(0, 20), (50, 20)], src="codex")["status"], "insufficient")
         # 1pp integer weekly move is indistinguishable from 0 after +-0.5pp rounding at both ends
-        self.assertEqual(self.feed([(0, 20), (10, 21)], src="cursor")["status"], "insufficient")
+        r = self.feed([(23, 2), (25, 3)], src="cursor")
+        self.assertEqual(r["status"], "weak")
+        self.assertEqual(r["confidence"], "preliminary")
+        self.assertEqual((r["slotLow"], r["slotPct"], r["slotHigh"]), (0, 50, 100))
+        self.assertNotIn("slot", r)
         # 60pp of 5h with 2pp weekly movement on a fresh pool is informative (lower bound > 0) as preliminary
         r = self.feed([(0, 20), (30, 21), (60, 22)], src="grok")
         self.assertEqual(r["status"], "ok")
@@ -506,12 +510,17 @@ const fetch = () => new Promise(() => {});
 const setInterval = () => {};
 function element(tag) {
   return {tag, children: [], style: {}, className: "", hidden: false, attrs: {},
+    classList: {add() {}},
     append(...n) { this.children.push(...n); }, replaceChildren() { this.children = []; },
     setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] ?? null; }};
 }
 const elements = new Map();
 const document = {documentElement: {}, createElement: element, addEventListener() {},
-  getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); }};
+  querySelectorAll() { return nodes(elements.get("app")).filter(n => n.className === "pool-hit" && n.attrs["aria-expanded"] === "true"); },
+  getElementById(id) {
+    if (elements.has("app") && id.startsWith("act-detail-")) return nodes(elements.get("app")).find(n => n.id === id);
+    if (!elements.has(id)) elements.set(id, element()); return elements.get(id);
+  }};
 const _now = Date.now();
 const _iso = ms => new Date(ms).toISOString();
 """
@@ -579,6 +588,9 @@ const docs = {
                             windows: [five(10, 4 * H), weekly(20)]}, ag]},
   prelim: {generatedAt: _iso(_now), activity: meta(_now - 60000),
            accounts: [{...acct, windows: [five(20, 3 * H), weekly(22)], activity: {running: 1, ruler: prelimRuler}}]},
+  weak: {generatedAt: _iso(_now), activity: meta(_now - 60000),
+         accounts: [{...acct, activity: {running: 0,
+           ruler: {...prelimRuler, status: "weak", slotLow: 0, slotPct: 50, slotHigh: 100}}}]},
   agBoth: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [agBoth]},
   agOrder: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [ag, agPartialUnknown, nonAgyReversed]},
   dupRuler: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [dupRuler]},
@@ -621,10 +633,14 @@ for (const [k, d] of Object.entries(docs)) {
   render(d);
   const cards = elements.get("app").children;
   const closed = cards.map(flatVisible);
-  const toggles = nodes(elements.get("app")).filter(n => /\\bact-toggle\\b/.test(n.className));
+  const toggles = nodes(elements.get("app")).filter(n => n.className === "pool-hit");
   const toggleInfo = toggles.map(b => ({text: b.textContent, cls: b.className, expanded: b.attrs["aria-expanded"], label: b.attrs["aria-label"]}));
-  toggles.forEach(b => b.onclick && b.onclick());
-  const opened = cards.map(flatVisible);
+  const snapshots = cards.map(() => new Set());
+  toggles.forEach(b => {
+    b.onclick();
+    cards.forEach((card, i) => nodes(card).filter(n => n.className === "act-detail" && !n.hidden).forEach(n => snapshots[i].add(flatVisible(n))));
+  });
+  const opened = snapshots.map((s, i) => closed[i] + [...s].join(""));
   const afterToggleExpanded = toggles.map(b => b.attrs["aria-expanded"]);
   out[k] = {
     closed, opened, meta: elements.get("meta").textContent, shapes: shapes(),
@@ -643,7 +659,7 @@ out.nativeOrder = {
   rowIds: elements.get("app").children.map(rowIds),
   rowPairs: elements.get("app").children.map(rowPairs),
   shapes: shapes(),
-  toggles: nodes(elements.get("app")).filter(n => /\\bact-toggle\\b/.test(n.className)).length,
+  toggles: nodes(elements.get("app")).filter(n => n.className === "pool-hit").length,
 };
 console.log(JSON.stringify(out));
 """
@@ -692,10 +708,10 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertIn("|BG 0|", out["fresh"]["closed"][1])
         for hidden_text in ("elapsed", "full 5h", "pp weekly", "Observed"):
             self.assertNotIn(hidden_text, closed_all)
-        # One disclosure toggle per pool, all default closed, all open on click
-        self.assertEqual(len(out["fresh"]["toggles"]), 4)  # claude, codex, ag-gemini, ag-3p
+        # Both rows per pool can open details, with one popover visible at a time.
+        self.assertEqual(len(out["fresh"]["toggles"]), 8)  # claude, codex, ag-gemini, ag-3p
         self.assertTrue(all(t["expanded"] == "false" for t in out["fresh"]["toggles"]))
-        self.assertTrue(all(v == "true" for v in out["fresh"]["afterToggleExpanded"]))
+        self.assertEqual(out["fresh"]["afterToggleExpanded"].count("true"), 1)
         # Opened details reveal elapsed comparison, weekly bounds, opening, remaining, freshness
         claude, codex, ag = out["fresh"]["opened"]
         self.assertIn("40% of 5h elapsed · 30% used", claude)
@@ -725,8 +741,8 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertIn("stripe@84%+4%", shapes)
         self.assertIn("slot@68%+20%", shapes)
         # preliminary one-turn estimate: dashed marks, approx badge on closed toggle, bounds in detail
-        self.assertEqual(out["prelim"]["toggles"][0]["cls"], "act-toggle prelim")
-        self.assertIn("≈", out["prelim"]["toggles"][0]["text"])
+        self.assertEqual(out["prelim"]["toggles"][0]["cls"], "pool-hit")
+        self.assertIn("preliminary estimate", out["prelim"]["toggles"][0]["label"])
         self.assertTrue(any(s.startswith("cut prelim@") for s in out["prelim"]["shapes"]))
         self.assertTrue(any(s.startswith("slot prelim@") for s in out["prelim"]["shapes"]))
         self.assertNotIn("range 5–16pp", out["prelim"]["closed"][0])
@@ -767,6 +783,10 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertNotIn("this 5h", out["contradict"]["opened"][0])
         # slot box near the full end is clipped to the bar, not shifted
         self.assertIn("slot@0%+5%", out["edge"]["shapes"])
+        self.assertFalse(any(s.startswith(("cut@", "slot@", "stripe@")) for s in out["weak"]["shapes"]))
+        self.assertIn("range 0–100pp", out["weak"]["opened"][0])
+        self.assertIn("ruler ticks are hidden", out["weak"]["opened"][0])
+        self.assertNotIn("full 5h left", out["weak"]["opened"][0])
         # wide bounds: shown as a range, slot equivalents withheld
         self.assertIn("Preliminary · 1 full 5h ≈ 10pp weekly (range 6–14pp)", out["wide"]["opened"][0])
         self.assertNotIn("full 5h left", out["wide"]["opened"][0])

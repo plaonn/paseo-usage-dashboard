@@ -68,8 +68,8 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.equal(await page.locator(".slot").count(), 3);          // claude, codex (prelim), antigravity gemini-weekly
       assert.equal(await page.locator(".slot.prelim").count(), 1);
       assert.equal(await page.locator(".cut.prelim").count(), 9);
-      assert.equal(await page.locator(".act-toggle").count(), 4);    // 1 per pool: claude, codex, ag-gemini, ag-3p
-      assert.equal(await page.locator(".act-toggle.prelim").count(), 1);
+      assert.equal(await page.locator(".act-toggle").count(), 0);
+      assert.equal(await page.locator(".pool-hit").count(), 8);
       assert.equal(await page.locator(".act-detail:visible").count(), 0);  // default closed
       // overlays stay inside the bar's box; nothing overflows the narrow viewport while closed
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -80,7 +80,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert(boxes.every(([a, b]) => a && b), JSON.stringify(boxes));
 
       // open preliminary Codex pool via touch tap -> bounds 5-16 revealed, no overflow
-      const prelimToggle = page.locator(".act-toggle.prelim");
+      const prelimToggle = page.locator(".card").nth(1).locator(".pool-hit").first();
       await prelimToggle.tap();
       assert.equal(await prelimToggle.getAttribute("aria-expanded"), "true");
       assert.equal(await page.locator(".act-detail:visible").count(), 1);
@@ -90,17 +90,21 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
       // open & close Claude pool via keyboard (Enter / Space)
-      const claudeToggle = page.locator(".card").nth(0).locator(".act-toggle");
+      const claudeToggle = page.locator(".card").nth(0).locator(".pool-hit").last();
       await claudeToggle.focus();
       await page.keyboard.press("Enter");
       assert.equal(await claudeToggle.getAttribute("aria-expanded"), "true");
-      assert.equal(await page.locator(".act-detail:visible").count(), 2);
-      const claudeDetail = await page.locator(".card").nth(0).locator(".act-detail").innerText();
+      assert.equal(await page.locator(".act-detail:visible").count(), 1);
+      const claudeDetail = await page.locator(".card").nth(0).locator(".act-detail:visible").innerText();
       assert(/9\.6–10\.4/.test(claudeDetail), claudeDetail);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.keyboard.press("Space");
       assert.equal(await claudeToggle.getAttribute("aria-expanded"), "false");
-      assert.equal(await page.locator(".act-detail:visible").count(), 1);
+      assert.equal(await page.locator(".act-detail:visible").count(), 0);
+
+      await claudeToggle.press("Enter");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".act-detail:visible").count(), 0);
 
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-activity.png"), fullPage: true});
       await page.click("#modePaseo");

@@ -361,9 +361,9 @@ def segment_interval(df, dw, qf, qw):
 def estimate_ratio(segs, plan):
     """Weekly pp per 5h pp with rounding bounds and confidence, or (None, reason).
 
-    Publishes a best-effort preliminary estimate once at least one informative
-    paired comparison yields a strictly positive lower bound (DW - QW > 0) and
-    all contributing segments are consistent. Switches to `precise` only when
+    Publishes a best-effort estimate for positive observed paired movement,
+    including a detail-only result when rounding permits zero weekly movement.
+    Switches to precise only when
     the stricter movement and relative-spread gates are met.
     """
     parts = []
@@ -373,23 +373,25 @@ def estimate_ratio(segs, plan):
         a, b = s["a"], s["b"]
         df, dw = b[1] - a[1], b[2] - a[2]
         qf, qw = quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])
-        if df > qf and dw >= -qw and (df >= MIN_SEGMENT_DF or dw > qw):
+        if df > qf and dw >= -qw and (df >= MIN_SEGMENT_DF or dw > 0):
             parts.append((df, dw, qf, qw))
     if not parts:
         return None, "insufficient"
     DF, DW, QF, QW = (sum(p[i] for p in parts) for i in range(4))
-    if DF <= QF or DW - QW <= 0:
+    if DF <= QF or DW <= 0:
         return None, "insufficient"
     k = DW / DF
     if k <= 0 or k > 1.0:
         return None, "insufficient"
     lo, hi = segment_interval(DF, DW, QF, QW)
-    if not (0 < lo <= k <= hi <= 1.0):
+    if not (0 <= lo <= k <= hi <= 1.0):
         return None, "insufficient"
     for p in parts:
         plo, phi = segment_interval(*p)
         if phi < lo or plo > hi:
             return None, "inconsistent"
+    if lo == 0:
+        return (k, lo, hi, "preliminary"), "weak"
     confidence = "precise" if DF >= MIN_TOTAL_DF and (hi - lo) / k <= MAX_REL_SPREAD else "preliminary"
     return (k, lo, hi, confidence), "ok"
 
@@ -412,8 +414,10 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     if est is None:
         return {"status": status, **base}
     k, lo, hi, confidence = est
-    out = {"status": "ok", "confidence": confidence, "fiveHourId": five["id"], "weeklyId": week["id"],
+    out = {"status": status, "confidence": confidence, "fiveHourId": five["id"], "weeklyId": week["id"],
            "slotPct": round(100 * k, 3), "slotLow": round(100 * lo, 3), "slotHigh": round(100 * hi, 3)}
+    if status == "weak":
+        return out  # Zero-compatible estimates never imply a current slot or remaining slot count.
     seg = segs[-1] if segs else None
     if seg is not None and not seg.get("bad") and same_identity(seg, plan, fr, wr):
         _, af, aw = seg["a"]
