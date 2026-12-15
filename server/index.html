@@ -356,9 +356,20 @@ function fiveHourElapsed(w, nowMs) {
   return Math.min(1, elapsed / (FIVE_HOUR_S * 1000));
 }
 
+function accountRulers(a) {
+  const act = a && a.activity;
+  if (!act || typeof act !== "object") return [];
+  if (Array.isArray(act.rulers)) return act.rulers;
+  return act.ruler ? [act.ruler] : [];
+}
+
 function validRuler(a, w, nowMs) {
-  const r = a.activity && a.activity.ruler;
-  if (!r || r.status !== "ok" || w.durationSeconds !== WEEK_S || r.weeklyId !== w.id) return null;
+  if (w.durationSeconds !== WEEK_S || !w.id) return null;
+  if ((a.windows || []).filter(x => x && x.id === w.id).length !== 1) return null;
+  const matches = accountRulers(a).filter(r => r && r.weeklyId === w.id);
+  if (matches.length !== 1) return null;
+  const r = matches[0];
+  if (r.status !== "ok" || typeof r.fiveHourId !== "string" || !r.fiveHourId) return null;
   if (!(Date.parse(w.resetsAt || "") > nowMs)) return null;
   if (![r.slotPct, r.slotLow, r.slotHigh].every(num) ||
       !(0 < r.slotLow && r.slotLow <= r.slotPct && r.slotPct <= r.slotHigh && r.slotHigh <= 100)) return null;
@@ -368,8 +379,8 @@ function validRuler(a, w, nowMs) {
 function currentSlot(a, r, weeklyUsed, nowMs) {
   const s = r.slot;
   if (!s || !num(s.openedPct) || !num(s.openedLow) || !num(s.openedHigh) || !num(weeklyUsed)) return null;
-  const five = (a.windows || []).find(x => x && x.id === r.fiveHourId);
-  if (!five || fiveHourElapsed(five, nowMs) == null) return null;
+  const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
+  if (fives.length !== 1 || fiveHourElapsed(fives[0], nowMs) == null) return null;
   if (!(s.openedLow <= s.openedPct && s.openedPct <= s.openedHigh && s.openedPct >= 0)) return null;
   const actual = weeklyUsed - s.openedPct;
   if (actual < -1 || actual > r.slotHigh + 1) return null;   // contradicts the measured ratio

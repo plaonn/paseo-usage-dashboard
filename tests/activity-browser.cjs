@@ -22,8 +22,13 @@ function doc(now) {
       activity: {running: 0, ruler: {status: "insufficient"}},
       windows: [five("five_hour", 100, 1 * H), weekly("weekly", 21)]},
     {key: "antigravity", name: "Antigravity", status: "available", successfulAt: iso(now),
-      activity: {running: 0, ruler: {status: "ambiguous"}},
-      windows: [weekly("gemini-weekly", 2), five("gemini-5h", 4, 4.5 * H),
+      activity: {running: 0, rulers: [
+        {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly",
+         slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
+         slot: {openedPct: 12, openedLow: 11.5, openedHigh: 12.5, basis: "measured"}},
+        {status: "unavailable", fiveHourId: "3p-5h", weeklyId: "3p-weekly"},
+      ]},
+      windows: [weekly("gemini-weekly", 16), five("gemini-5h", 20, 4.5 * H),
                 weekly("3p-weekly", 30), five("3p-5h", 0, null)]},
   ]};
 }
@@ -50,12 +55,13 @@ function doc(now) {
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-native.png"), fullPage: true});
       await page.click("#modeActivity");
       assert.equal(await page.locator(".pace").count(), 3);          // claude, codex, gemini-5h (3p-5h has no reset)
-      assert.equal(await page.locator(".slot").count(), 1);
-      assert.equal(await page.locator(".stripe").count(), 1);
-      assert.equal(await page.locator(".cut").count(), 10);
-      assert.equal(await page.locator(".stripe").evaluate(e => e.style.width), "3%");
+      assert.equal(await page.locator(".slot").count(), 2);          // claude weekly + antigravity gemini-weekly
+      assert.equal(await page.locator(".stripe").count(), 2);
+      assert.equal(await page.locator(".cut").count(), 15);          // 10 on claude + 5 on antigravity gemini-weekly
+      assert.deepEqual(await page.locator(".stripe").evaluateAll(els => els.map(e => e.style.width)), ["3%", "4%"]);
       const subs = await page.locator(".act-sub").allInnerTexts();
       assert(subs.some(t => /10/.test(t) && /(5h|5시간)/.test(t)), subs.join("\n"));
+      assert(subs.some(t => /20/.test(t) && /(5h|5시간)/.test(t)), subs.join("\n"));
       // overlays stay inside the bar's box; nothing overflows the narrow viewport
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       const boxes = await page.evaluate(() => [...document.querySelectorAll(".slot, .pace")].map(e => {

@@ -58,6 +58,28 @@ def raw_pair(src, five, weekly, observed, five_reset, weekly_reset, plan, status
     return raw
 
 
+def raw_antigravity(observed, *, gem_5h=4.01, gem_wk=1.67, gem_fr=None, gem_wr=None,
+                    tp_5h=0, tp_wk=29.78, tp_fr=None, tp_wr=None, plan=None, status="available",
+                    src="antigravity", extra_windows=()):
+    """Real `paseo usage ls --json` Antigravity shape with Gemini and 3p pairs."""
+    raw = raw_account(src, gem_5h, observed, status=status)
+    raw["report"]["planLabel"] = plan
+    raw["report"].pop("observedAt")
+    raw["report"]["windows"] = [
+        {"id": "gemini-weekly", "label": "Gemini · Weekly", "usedPct": gem_wk, "remainingPct": 100 - gem_wk,
+         "resetsAt": None if gem_wr is None else iso(gem_wr), "durationSeconds": 604800,
+         "tone": "ok", "summary": True, "shortLabel": "Gemini wk"},
+        {"id": "gemini-5h", "label": "Gemini · 5h", "usedPct": gem_5h, "remainingPct": 100 - gem_5h,
+         "resetsAt": None if gem_fr is None else iso(gem_fr), "durationSeconds": 18000, "tone": "ok"},
+        {"id": "3p-weekly", "label": "Claude and GPT · Weekly", "usedPct": tp_wk, "remainingPct": 100 - tp_wk,
+         "resetsAt": None if tp_wr is None else iso(tp_wr), "durationSeconds": 604800, "tone": "ok"},
+        {"id": "3p-5h", "label": "Claude and GPT · 5h", "usedPct": tp_5h, "remainingPct": 100 - tp_5h,
+         "resetsAt": None if tp_fr is None else iso(tp_fr), "durationSeconds": 18000, "tone": "ok"},
+        *extra_windows,
+    ]
+    return raw
+
+
 AGENTS = {
     "agents": [
         # running, agent FG flag but in a BG workspace -> BG
@@ -239,22 +261,114 @@ class ActivityCollectorTests(unittest.TestCase):
         _, acc = self.run_at([raw_pair("claude", 10, 5, T0, T0 + 3600, T0 + 86400, "Pro", status="error")], T0)
         self.assertEqual(acc["claude"]["activity"]["ruler"], {"status": "unavailable"})
 
-    def test_ambiguous_pool_real_antigravity_shape(self):
-        raw = raw_pair("antigravity", 4.006665945053101, 1.6686856746673584, T0, T0 + 3600, T0 + 86400, None)
-        raw["report"]["windows"] = [
-            {"id": "gemini-weekly", "label": "Gemini · Weekly", "usedPct": 1.67, "resetsAt": iso(T0 + 86400),
-             "durationSeconds": 604800, "tone": "ok", "summary": True, "shortLabel": "Gemini wk"},
-            {"id": "gemini-5h", "label": "Gemini · 5h", "usedPct": 4.01, "resetsAt": iso(T0 + 3600),
-             "durationSeconds": 18000, "tone": "ok"},
-            {"id": "3p-weekly", "label": "Claude and GPT · Weekly", "usedPct": 29.78,
-             "resetsAt": iso(T0 + 2 * 86400), "durationSeconds": 604800},
-            {"id": "3p-5h", "label": "Claude and GPT · 5h", "usedPct": 0, "remainingPct": 100,
-             "resetsAt": None, "durationSeconds": 18000},
-        ]
-        _, acc = self.run_at([raw], T0 + 5)
-        self.assertEqual(acc["antigravity"]["activity"]["ruler"], {"status": "ambiguous"})
-        state = json.loads(read(self.cfg["activityStateFile"]))
-        self.assertEqual(state.get("pairs"), {})
+    def test_antigravity_verified_pairs_measured_independently(self):
+        gem_fr, gem_wr = T0 + 4 * 3600, T0 + 5 * 86400
+        tp_fr, tp_wr = T0 + 3 * 3600, T0 + 6 * 86400
+        # Phase 1: Gemini active (20pp/slot), 3p unused (resetsAt=None) -> Gemini measures, 3p unavailable
+        acc = None
+        for i, f in enumerate(range(0, 61, 10)):
+            t = T0 + i * 600
+            raw = raw_antigravity(t, gem_5h=f + 0.125, gem_wk=2.25 + f * 0.2, gem_fr=gem_fr, gem_wr=gem_wr,
+                                  tp_5h=0, tp_wk=29.78, tp_fr=None, tp_wr=tp_wr)
+            _, acc = self.run_at([raw], t + 5)
+        act = acc["antigravity"]["activity"]
+        self.assertNotIn("ruler", act)
+        rulers = {r["weeklyId"]: r for r in act["rulers"]}
+        self.assertEqual(set(rulers), {"gemini-weekly", "3p-weekly"})
+        self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
+        self.assertEqual(rulers["gemini-weekly"]["fiveHourId"], "gemini-5h")
+        self.assertAlmostEqual(rulers["gemini-weekly"]["slotPct"], 20.0, delta=0.5)
+        self.assertEqual(rulers["3p-weekly"], {"status": "unavailable", "fiveHourId": "3p-5h", "weeklyId": "3p-weekly"})
+        # Phase 2: 3p becomes active with its own independent ratio (10pp/slot)
+        for i, f in enumerate(range(0, 61, 10)):
+            t = T0 + 4200 + i * 600
+            raw = raw_antigravity(t, gem_5h=60.125, gem_wk=14.25, gem_fr=gem_fr, gem_wr=gem_wr,
+                                  tp_5h=float(f), tp_wk=29.75 + f * 0.1, tp_fr=tp_fr, tp_wr=tp_wr)
+            _, acc = self.run_at([raw], t + 5)
+        rulers = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}
+        self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
+        self.assertAlmostEqual(rulers["gemini-weekly"]["slotPct"], 20.0, delta=0.5)
+        self.assertEqual(rulers["3p-weekly"]["status"], "ok")
+        self.assertEqual(rulers["3p-weekly"]["fiveHourId"], "3p-5h")
+        self.assertAlmostEqual(rulers["3p-weekly"]["slotPct"], 10.0, delta=0.5)
+        self.assertEqual(rulers["3p-weekly"]["slot"]["basis"], "measured")
+        # Phase 3: Anomaly (decrease) on 3p invalidates ONLY 3p, never Gemini
+        t_bad = T0 + 8400
+        raw = raw_antigravity(t_bad, gem_5h=65.125, gem_wk=15.25, gem_fr=gem_fr, gem_wr=gem_wr,
+                              tp_5h=10.0, tp_wk=35.75, tp_fr=tp_fr, tp_wr=tp_wr)
+        _, acc = self.run_at([raw], t_bad + 5)
+        rulers = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}
+        self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
+        self.assertEqual(rulers["3p-weekly"]["status"], "insufficient")
+        # Verify no raw account identity leaked into published payload or local state
+        published = json.dumps(acc["antigravity"])
+        stored = read(self.cfg["activityStateFile"])
+        for secret in ("secret-raw-id", "user@example.com"):
+            self.assertNotIn(secret, published)
+            self.assertNotIn(secret, stored)
+
+    def test_unknown_multi_window_shapes_and_unmapped_providers_are_suppressed(self):
+        gem_fr, gem_wr = T0 + 3600, T0 + 86400
+        tp_fr, tp_wr = T0 + 2 * 3600, T0 + 2 * 86400
+        cases = {
+            "unmapped provider with antigravity window IDs": raw_antigravity(
+                T0, gem_fr=gem_fr, gem_wr=gem_wr, tp_fr=tp_fr, tp_wr=tp_wr, src="other"),
+            "antigravity with extra unknown 5h window": raw_antigravity(
+                T0, gem_fr=gem_fr, gem_wr=gem_wr, tp_fr=tp_fr, tp_wr=tp_wr,
+                extra_windows=({"id": "extra-5h", "label": "Extra · 5h", "usedPct": 5,
+                                "resetsAt": iso(gem_fr), "durationSeconds": 18000},)),
+            "antigravity with extra unknown weekly window": raw_antigravity(
+                T0, gem_fr=gem_fr, gem_wr=gem_wr, tp_fr=tp_fr, tp_wr=tp_wr,
+                extra_windows=({"id": "extra-weekly", "label": "Extra · Weekly", "usedPct": 5,
+                                "resetsAt": iso(gem_wr), "durationSeconds": 604800},)),
+            "antigravity with duplicate gemini-5h ID": raw_antigravity(
+                T0, gem_fr=gem_fr, gem_wr=gem_wr, tp_fr=tp_fr, tp_wr=tp_wr,
+                extra_windows=({"id": "gemini-5h", "label": "Gemini · 5h", "usedPct": 5,
+                                "resetsAt": iso(gem_fr), "durationSeconds": 18000},)),
+        }
+        # Labels/order/duration alone must never match unknown IDs on antigravity
+        label_only = raw_antigravity(T0, gem_fr=gem_fr, gem_wr=gem_wr, tp_fr=tp_fr, tp_wr=tp_wr)
+        for w, new_id in zip(label_only["report"]["windows"], ("foo-wk", "foo-5h", "bar-wk", "bar-5h")):
+            w["id"] = new_id
+        cases["antigravity with matching labels but unknown IDs"] = label_only
+        # Claude with an extra scoped weekly window remains ambiguous
+        claude_scoped = raw_pair("claude", 10, 5, T0, gem_fr, gem_wr, "Pro")
+        claude_scoped["report"]["windows"].append(
+            {"id": "weekly_model_opus", "label": "Opus · Weekly", "usedPct": 1,
+             "resetsAt": iso(gem_wr), "durationSeconds": 604800})
+        cases["claude with scoped weekly window"] = claude_scoped
+
+        for name, raw in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                cfg = {"activityStateFile": os.path.join(td, "a.json")}
+                accts = collect.sanitize([raw])
+                collect.collect_activity(cfg, "paseo", [raw], accts, T0 + 5, agents_fn=lambda _b: AGENTS)
+                acct = accts[0]
+                self.assertEqual(acct["activity"]["ruler"], {"status": "ambiguous"})
+                self.assertNotIn("rulers", acct["activity"])
+                state = json.loads(read(cfg["activityStateFile"]))
+                self.assertEqual(state.get("pairs"), {})
+
+    def test_antigravity_partial_pair_and_wrong_duration_handled_safely(self):
+        # Only gemini pair present (3p-5h omitted): single verified pair still works
+        gem_fr, gem_wr = T0 + 4 * 3600, T0 + 5 * 86400
+        acc = None
+        for i, f in enumerate(range(0, 61, 10)):
+            t = T0 + i * 600
+            raw = raw_antigravity(t, gem_5h=float(f), gem_wk=10.0 + f * 0.2, gem_fr=gem_fr, gem_wr=gem_wr,
+                                  tp_5h=0, tp_wk=29.78, tp_fr=None, tp_wr=gem_wr)
+            raw["report"]["windows"] = [w for w in raw["report"]["windows"] if w["id"] != "3p-5h"]
+            _, acc = self.run_at([raw], t + 5)
+        self.assertEqual(acc["antigravity"]["activity"]["ruler"]["status"], "ok")
+        self.assertEqual(acc["antigravity"]["activity"]["ruler"]["weeklyId"], "gemini-weekly")
+        # Wrong durationSeconds on gemini-5h: not paired as 5h
+        raw = raw_antigravity(T0 + 7200, gem_5h=10, gem_wk=12, gem_fr=gem_fr, gem_wr=gem_wr,
+                              tp_5h=0, tp_wk=29.78, tp_fr=None, tp_wr=gem_wr)
+        for w in raw["report"]["windows"]:
+            if w["id"] in ("gemini-5h", "3p-5h"):
+                w["durationSeconds"] = 3600
+        _, acc = self.run_at([raw], T0 + 7205)
+        self.assertEqual(acc["antigravity"]["activity"]["ruler"], {"status": "unpaired"})
 
     def test_legacy_v1_series_dropped_and_archive_bounded(self):
         with open(self.cfg["activityStateFile"], "w") as f:
@@ -382,15 +496,36 @@ const ruler = {status: "ok", fiveHourId: "five_hour", weeklyId: "weekly", slotPc
 const acct = {key: "claude", name: "Claude", status: "available", successfulAt: _iso(_now - 120000),
   activity: {running: 2, ruler}, windows: [five(30, 3 * H), weekly(30)]};
 const ag = {key: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
-  activity: {running: 0, ruler: {status: "ambiguous"}},
-  windows: [{...five(4, 1 * H), id: "gemini-5h"}, {...weekly(2), id: "gemini-weekly"},
+  activity: {running: 0, rulers: [
+    {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly", slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
+     slot: {openedPct: 12, openedLow: 11.5, openedHigh: 12.5, basis: "measured"}},
+    {status: "unavailable", fiveHourId: "3p-5h", weeklyId: "3p-weekly"},
+  ]},
+  windows: [{...five(20, 1 * H), id: "gemini-5h"}, {...weekly(16), id: "gemini-weekly"},
             {...five(0, null), id: "3p-5h"}, {...weekly(30), id: "3p-weekly"}]};
+const agBoth = {key: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
+  activity: {running: 1, rulers: [
+    {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly", slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
+     slot: {openedPct: 10, openedLow: 9.5, openedHigh: 10.5, basis: "measured"}},
+    {status: "ok", fiveHourId: "3p-5h", weeklyId: "3p-weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
+     slot: {openedPct: 30, openedLow: 29.5, openedHigh: 30.5, basis: "measured"}},
+  ]},
+  windows: [{...five(25, 2 * H), id: "gemini-5h"}, {...weekly(15), id: "gemini-weekly"},
+            {...five(50, 3 * H), id: "3p-5h"}, {...weekly(35), id: "3p-weekly"}]};
+const dupRuler = {key: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
+  activity: {running: 0, rulers: [
+    {status: "ok", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly", slotPct: 20, slotLow: 19.2, slotHigh: 20.8},
+    {status: "ok", fiveHourId: "3p-5h", weeklyId: "gemini-weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4},
+  ]},
+  windows: [{...five(20, 1 * H), id: "gemini-5h"}, {...weekly(16), id: "gemini-weekly"}]};
 const meta = (t = _now) => ({version: 2, sampledAt: _iso(t)});
 const docs = {
   fresh: {generatedAt: _iso(_now), activity: meta(_now - 60000),
           accounts: [acct, {key: "codex", name: "Codex", status: "available", successfulAt: _iso(_now),
                             activity: {running: 0, ruler: {status: "insufficient"}},
                             windows: [five(10, 4 * H), weekly(20)]}, ag]},
+  agBoth: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [agBoth]},
+  dupRuler: {generatedAt: _iso(_now), activity: meta(_now - 60000), accounts: [dupRuler]},
   stale: {generatedAt: _iso(_now), activity: meta(_now - 200000), accounts: [acct]},
   future: {generatedAt: _iso(_now), activity: meta(_now + 600000),
           accounts: [{...acct, successfulAt: _iso(_now + 600000)}]},
@@ -464,16 +599,31 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertAlmostEqual(paces[0], 60, places=2)            # 100 - 40% elapsed on the remaining bar
         self.assertIn("stripe@70%+3%", shapes)                    # actual: weekly used 27 -> 30
         self.assertIn("slot@63%+10%", shapes)                     # potential full slot from opening 27
+        # claude cuts (10) + antigravity gemini-weekly cuts (5 at 8, 28, 48, 68, 88)
         cuts = sorted(float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("cut@"))
-        self.assertEqual(cuts, [3, 13, 23, 33, 43, 53, 63, 73, 83, 93])
+        self.assertEqual(cuts, [3, 8, 13, 23, 28, 33, 43, 48, 53, 63, 68, 73, 83, 88, 93])
         # insufficient ratio: plain weekly bar, 5h benchmark still shown
         self.assertIn("20% of 5h elapsed · 10% used", codex)
         self.assertNotIn("full 5h", codex)
         self.assertIn("|BG 0|", codex)
-        # ambiguous pool: no ruler; started gemini 5h benchmarked, 3p 5h without reset is not
-        self.assertIn("80% of 5h elapsed · 4% used", ag)
+        # multi-pair antigravity: gemini-weekly shows measured ruler + slot, 3p-weekly stays plain
+        self.assertIn("80% of 5h elapsed · 20% used", ag)
         self.assertEqual(ag.count("elapsed"), 1)
-        self.assertNotIn("full 5h", ag)
+        self.assertIn("1 full 5h ≈ 20pp weekly · this 5h 4 of 20pp · ≈4.2 full 5h left", ag)
+        self.assertEqual(ag.count("full 5h ≈"), 1)
+        self.assertIn("stripe@84%+4%", shapes)
+        self.assertIn("slot@68%+20%", shapes)
+        # both antigravity pairs measured independently: both weekly bars show their own ruler & slot
+        both_card = out["agBoth"]["cards"][0]
+        self.assertIn("1 full 5h ≈ 20pp weekly · this 5h 5 of 20pp · ≈4.3 full 5h left", both_card)
+        self.assertIn("1 full 5h ≈ 10pp weekly · this 5h 5 of 10pp · 6.3–6.8 full 5h left", both_card)
+        self.assertIn("stripe@85%+5%", out["agBoth"]["shapes"])
+        self.assertIn("slot@70%+20%", out["agBoth"]["shapes"])
+        self.assertIn("stripe@65%+5%", out["agBoth"]["shapes"])
+        self.assertIn("slot@60%+10%", out["agBoth"]["shapes"])
+        # malformed duplicate weeklyId in rulers is suppressed
+        self.assertNotIn("full 5h", out["dupRuler"]["cards"][0])
+        self.assertFalse(any(x.startswith(("cut", "slot", "stripe")) for x in out["dupRuler"]["shapes"]))
         # BG count stale after ~3 missed polls; overlays depend on the observation instead
         self.assertIn("BG —", out["stale"]["cards"][0])
         self.assertIn("full 5h", out["stale"]["cards"][0])

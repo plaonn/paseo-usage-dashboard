@@ -28,6 +28,16 @@ RESET_TOLERANCE_SEC = 120         # resetsAt jitter still counts as the same acc
 FIVE_HOUR_SEC = 5 * 3600
 WEEK_SEC = 7 * 86400
 
+# Verified provider+window ID pairs for pools that expose more than one 5h/weekly
+# pair on the same account (checked against installed Paseo antigravity-provider
+# and `paseo usage ls --json`). Never match by labels, order, or duration alone.
+EXPLICIT_WINDOW_PAIRS = {
+    "antigravity": (
+        ("gemini-5h", "gemini-weekly"),
+        ("3p-5h", "3p-weekly"),
+    ),
+}
+
 # Weekly ruler: weekly percentage points consumed by one full 5h window, measured only
 # from paired observations of the same pool whose plan and both reset identities did
 # not change. Only segment endpoints are kept locally (no per-minute history).
@@ -231,19 +241,44 @@ def quantum(v):
     return 0.5 * 10 ** -min(decimals, 6)
 
 
-def pair_windows(windows):
-    """Exactly one 5h and one weekly window, else None (ambiguous or unpaired pool)."""
-    five = [w for w in windows or [] if w.get("durationSeconds") == FIVE_HOUR_SEC and w.get("id")]
-    week = [w for w in windows or [] if w.get("durationSeconds") == WEEK_SEC and w.get("id")]
-    if len(five) == 1 and len(week) == 1:
-        return five[0], week[0]
-    return None
+def resolve_window_pairs(acct):
+    """Return ([(five, week), ...], status) for an account.
+
+    Single-pair pools keep exact 1x5h + 1xweekly matching. Multi-pair pools are
+    resolved only through EXPLICIT_WINDOW_PAIRS keyed by (source, five_id, weekly_id);
+    duplicate IDs, wrong durations, or unmapped 5h/weekly windows fail closed.
+    """
+    windows = acct.get("windows") or []
+    five = [w for w in windows if w.get("durationSeconds") == FIVE_HOUR_SEC]
+    week = [w for w in windows if w.get("durationSeconds") == WEEK_SEC]
+    explicit = EXPLICIT_WINDOW_PAIRS.get(acct.get("source"))
+    if explicit is not None:
+        known_five = {f_id for f_id, _ in explicit}
+        known_week = {w_id for _, w_id in explicit}
+        by_five, by_week = {}, {}
+        for w in five:
+            wid = w.get("id")
+            if not wid or wid not in known_five or wid in by_five:
+                return [], "ambiguous"
+            by_five[wid] = w
+        for w in week:
+            wid = w.get("id")
+            if not wid or wid not in known_week or wid in by_week:
+                return [], "ambiguous"
+            by_week[wid] = w
+        pairs = [(by_five[f_id], by_week[w_id]) for f_id, w_id in explicit if f_id in by_five and w_id in by_week]
+        return (pairs, "ok") if pairs else ([], "unpaired")
+    five_id = [w for w in five if w.get("id")]
+    week_id = [w for w in week if w.get("id")]
+    if len(five) == 1 and len(week) == 1 and len(five_id) == 1 and len(week_id) == 1:
+        return [(five_id[0], week_id[0])], "ok"
+    return [], ("ambiguous" if len(five) > 1 or len(week) > 1 else "unpaired")
 
 
-def pair_status(windows):
-    five = sum(1 for w in windows or [] if w.get("durationSeconds") == FIVE_HOUR_SEC)
-    week = sum(1 for w in windows or [] if w.get("durationSeconds") == WEEK_SEC)
-    return "ambiguous" if five > 1 or week > 1 else "unpaired"
+def pair_storage_key(ref, acct, five_id, weekly_id):
+    if acct.get("source") in EXPLICIT_WINDOW_PAIRS:
+        return f"{ref}:{five_id}:{weekly_id}"
+    return ref
 
 
 def card_observation(acct, now):
@@ -251,15 +286,13 @@ def card_observation(acct, now):
     return obs if obs is not None and obs <= now + FUTURE_SKEW_SEC else None
 
 
-def paired_point(acct, now):
-    """(obs, five, weekly, fu, wu, fr, wr) for a verified live pair, else None."""
+def paired_point_for(acct, five, week, now):
+    """(obs, five, weekly, fu, wu, fr, wr) for one verified live pair, else None."""
     if acct.get("status") != "available":
         return None
     obs = card_observation(acct, now)
-    pair = pair_windows(acct.get("windows"))
-    if obs is None or pair is None:
+    if obs is None:
         return None
-    five, week = pair
     fu, wu = observed_usage(five), observed_usage(week)
     fr, wr = parse_iso(five.get("resetsAt")), parse_iso(week.get("resetsAt"))
     if None in (fu, wu, fr, wr):
@@ -277,43 +310,48 @@ def same_identity(seg, plan, fr, wr):
 
 
 def record_pairs(state, refs, sanitized, now):
-    """Extend the current (plan, 5h reset, weekly reset) segment of each pool."""
+    """Extend the current (plan, 5h reset, weekly reset) segment of each verified pair."""
     state.pop("pools", None)          # v1 per-window 15-minute series are no longer used
     state.pop("preciseTimes", None)   # (also after a rollback to v1 and upgrade again)
     state["v"] = ACTIVITY_VERSION
     pairs = state.setdefault("pairs", {})
     for acct in sanitized:
-        point = paired_point(acct, now)
         ref = refs.get(acct["key"])
-        if point is None or ref is None:
+        if ref is None:
             continue
-        obs, five, week, fu, wu, fr, wr = point
-        ids = [str(five["id"]), str(week["id"])]
-        arch = pairs.get(ref)
-        if not arch or arch.get("ids") != ids:
-            arch = pairs[ref] = {"ids": ids, "segs": []}
-        segs = arch["segs"]
-        seg = segs[-1] if segs else None
-        plan = acct.get("plan")
-        if seg is None or not same_identity(seg, plan, fr, wr):
-            if fu < 100 and wu < 100:
-                segs.append({"p": plan, "fr": fr, "wr": wr, "a": [obs, fu, wu], "b": [obs, fu, wu]})
-            continue
-        last = seg["b"]
-        if seg.get("bad") or seg.get("closed") or obs <= last[0]:
-            continue
-        if fu < last[1] - 2 * quantum(fu) or wu < last[2] - 2 * quantum(wu):
-            seg["bad"] = True       # usage went down inside one identity: reset or anomaly
-        elif fu >= 100 or wu >= 100:
-            seg["closed"] = True    # saturated: keep the last unsaturated endpoint
-        else:
-            seg["b"] = [obs, fu, wu]
-    for ref in list(pairs):
-        segs = [s for s in pairs[ref].get("segs", []) if now - s["b"][0] <= PAIR_KEEP_SEC][-MAX_SEGMENTS:]
+        resolved, _ = resolve_window_pairs(acct)
+        for five, week in resolved:
+            point = paired_point_for(acct, five, week, now)
+            if point is None:
+                continue
+            obs, five, week, fu, wu, fr, wr = point
+            ids = [str(five["id"]), str(week["id"])]
+            key = pair_storage_key(ref, acct, ids[0], ids[1])
+            arch = pairs.get(key)
+            if not arch or arch.get("ids") != ids:
+                arch = pairs[key] = {"ids": ids, "segs": []}
+            segs = arch["segs"]
+            seg = segs[-1] if segs else None
+            plan = acct.get("plan")
+            if seg is None or not same_identity(seg, plan, fr, wr):
+                if fu < 100 and wu < 100:
+                    segs.append({"p": plan, "fr": fr, "wr": wr, "a": [obs, fu, wu], "b": [obs, fu, wu]})
+                continue
+            last = seg["b"]
+            if seg.get("bad") or seg.get("closed") or obs <= last[0]:
+                continue
+            if fu < last[1] - 2 * quantum(fu) or wu < last[2] - 2 * quantum(wu):
+                seg["bad"] = True       # usage went down inside one identity: reset or anomaly
+            elif fu >= 100 or wu >= 100:
+                seg["closed"] = True    # saturated: keep the last unsaturated endpoint
+            else:
+                seg["b"] = [obs, fu, wu]
+    for key in list(pairs):
+        segs = [s for s in pairs[key].get("segs", []) if now - s["b"][0] <= PAIR_KEEP_SEC][-MAX_SEGMENTS:]
         if segs:
-            pairs[ref]["segs"] = segs
+            pairs[key]["segs"] = segs
         else:
-            del pairs[ref]
+            del pairs[key]
 
 
 def segment_interval(df, dw, qf, qw):
@@ -346,24 +384,23 @@ def estimate_ratio(segs, plan):
     return (k, lo, hi), "ok"
 
 
-def build_ruler(state, ref, acct, now):
-    """Derived weekly ruler for one card; only aggregate numbers, no history."""
-    if acct.get("status") != "available":
-        return {"status": "unavailable"}
-    if pair_windows(acct.get("windows")) is None:
-        return {"status": pair_status(acct.get("windows"))}
-    point = paired_point(acct, now)
+def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
+    """Derived weekly ruler for one verified pair; only aggregate numbers, no history."""
+    ids = [str(five["id"]), str(week["id"])]
+    base = {"fiveHourId": five["id"], "weeklyId": week["id"]} if include_ids else {}
+    point = paired_point_for(acct, five, week, now)
     if point is None:
-        return {"status": "unavailable"}
+        return {"status": "unavailable", **base}
     obs, five, week, fu, wu, fr, wr = point
-    arch = state.get("pairs", {}).get(ref) or {}
-    if arch.get("ids") != [str(five["id"]), str(week["id"])]:
-        return {"status": "insufficient"}
+    key = pair_storage_key(ref, acct, ids[0], ids[1])
+    arch = state.get("pairs", {}).get(key) or {}
+    if arch.get("ids") != ids:
+        return {"status": "insufficient", **base}
     plan = acct.get("plan")
     segs = arch.get("segs", [])
     est, status = estimate_ratio(segs, plan)
     if est is None:
-        return {"status": status}
+        return {"status": status, **base}
     k, lo, hi = est
     out = {"status": "ok", "fiveHourId": five["id"], "weeklyId": week["id"],
            "slotPct": round(100 * k, 3), "slotLow": round(100 * lo, 3), "slotHigh": round(100 * hi, 3)}
@@ -383,10 +420,22 @@ def build_ruler(state, ref, acct, now):
 def build_activity(state, refs, running, sanitized, now, sampled_at):
     """Attach only derived, aggregate fields to each sanitized account."""
     for acct in sanitized:
-        acct["activity"] = {
-            "running": running.get(acct["key"]),
-            "ruler": build_ruler(state, refs.get(acct["key"]), acct, now),
-        }
+        entry = {"running": running.get(acct["key"])}
+        if acct.get("status") != "available":
+            entry["ruler"] = {"status": "unavailable"}
+        else:
+            resolved, status = resolve_window_pairs(acct)
+            if not resolved:
+                entry["ruler"] = {"status": status}
+            elif len(resolved) == 1:
+                five, week = resolved[0]
+                entry["ruler"] = build_pair_ruler(state, refs.get(acct["key"]), acct, five, week, now)
+            else:
+                entry["rulers"] = [
+                    build_pair_ruler(state, refs.get(acct["key"]), acct, five, week, now, include_ids=True)
+                    for five, week in resolved
+                ]
+        acct["activity"] = entry
     return {"version": ACTIVITY_VERSION, "sampledAt": minute_iso(sampled_at) if sampled_at else None}
 
 
