@@ -111,6 +111,19 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.equal(await page.locator(".meter").count(), 0);
       assert.equal(await page.locator(".act-toggle").count(), 0);
       assert.deepEqual(await agyCard.locator(".row").evaluateAll(els => els.map(e => e.getAttribute("data-window-id"))), AGY_ORDER);
+      // A 49-minute-old account still has an active published 5h reset.
+      const stale = data.accounts[2];
+      stale.successfulAt = iso(Date.now() - 49 * 60000);
+      const expired = data.accounts[0];
+      expired.windows[0].resetsAt = iso(Date.now() - 1000);
+      data.accounts[1].windows[0].resetsAt = iso(Date.now() + 6 * H);
+      await page.reload();
+      await page.waitForSelector(".bar");
+      await page.click("#modeActivity");
+      assert.equal(await agyCard.locator('[data-window-id="gemini-5h"] .pace').count(), 1);
+      assert.equal(await agyCard.locator('[data-window-id="3p-5h"] .pace').count(), 0);
+      assert.equal(await agyCard.locator(".cut, .slot").count(), 0);
+      assert.equal(await page.locator(".pace").count(), 1); // no expired, missing or not-yet-started clocks
       await page.close();
     }
     console.log("browser checks ok");

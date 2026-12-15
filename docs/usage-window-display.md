@@ -46,3 +46,9 @@ shown as a broad preliminary interval in the popup. It does not draw ticks or
 imply a slot count: dividing by its zero lower bound would falsely imply a
 bounded number of slots. Flat, contradictory, and unavailable observations do
 not produce estimates.
+
+
+The 5h elapsed-time marker is not a consumption estimate: an older sample can
+still provide a valid reset time. Draw it while the reported 5h window contains
+the current time, and hide it if the reset is missing, expired, or more than 5h
+ahead. Freshness remains necessary for usage-derived weekly overlays.

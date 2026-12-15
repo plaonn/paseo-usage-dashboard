@@ -767,10 +767,14 @@ class ActivityRenderTests(unittest.TestCase):
         # BG count stale after ~3 missed polls; overlays depend on the observation instead
         self.assertIn("BG —", out["stale"]["closed"][0])
         self.assertIn("full 5h", out["stale"]["opened"][0])
-        for case in ("future", "oldObs", "unavailable"):
+        for case in ("future", "unavailable"):
             with self.subTest(case):
                 self.assertEqual(out[case]["toggles"], [])
                 self.assertEqual(out[case]["shapes"], [])
+        self.assertEqual(out["oldObs"]["toggles"], [])
+        # Old usage still has a good clock; usage-derived overlays remain hidden.
+        self.assertEqual(len(out["oldObs"]["shapes"]), 1)
+        self.assertTrue(out["oldObs"]["shapes"][0].startswith("pace@"))
         # 5h reset already passed on a stale card: no fake new window, no footprint; ruler still shown
         reset = out["fiveReset"]["opened"][0]
         self.assertNotIn("elapsed", reset)

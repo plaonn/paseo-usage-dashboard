@@ -551,17 +551,20 @@ function accountPools(a, windows) {
 
 // Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
 function activityMeter(bar, a, w, remaining, st) {
-  if (!liveCard(a, st)) return bar;
+  const usageFresh = liveCard(a, st);
+  // A clock marker needs a verified, unexpired window, not a fresh usage reading.
+  const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
+  const e = st.present && a.status === "available" && dated ? fiveHourElapsed(w, st.nowMs) : null;
+  if (!usageFresh && e == null) return bar;
   const meter = el("div", "meter");
   meter.append(bar);
   const used = num(remaining) ? 100 - remaining : null;
-  const e = fiveHourElapsed(w, st.nowMs);
   if (e != null) {
     const mark = pos(el("span", "pace"), 100 - e * 100);
     mark.setAttribute("aria-hidden", "true");
     meter.append(mark);
   }
-  const r = num(remaining) ? validRuler(a, w, st.nowMs) : null;
+  const r = usageFresh && num(remaining) ? validRuler(a, w, st.nowMs) : null;
   if (r) {
     const prelim = isPreliminary(r);
     const slot = currentSlot(a, r, used, st.nowMs);
