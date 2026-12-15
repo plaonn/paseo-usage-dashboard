@@ -43,6 +43,21 @@ def raw_account(src, used, observed, reset=T0 + 3 * 3600, rid=None, status="avai
     }
 
 
+def raw_pair(src, five, weekly, observed, five_reset, weekly_reset, plan, status="available"):
+    """Real `paseo usage ls --json` shape: one 5h and one weekly window per pool."""
+    raw = raw_account(src, five, observed, status=status)
+    raw["report"]["planLabel"] = plan
+    raw["report"].pop("observedAt")   # live reports carry no observedAt; successfulAt is used
+    raw["report"]["windows"] = [
+        {"id": "five_hour", "label": "5-hour", "shortLabel": "5h", "summary": True, "usedPct": five,
+         "remainingPct": 100 - five, "resetsAt": None if five_reset is None else iso(five_reset).replace("Z", ".000Z"),
+         "durationSeconds": 18000, "tone": "ok"},
+        {"id": "weekly", "label": "Weekly", "shortLabel": "wk", "summary": True, "usedPct": weekly,
+         "remainingPct": 100 - weekly, "resetsAt": iso(weekly_reset), "durationSeconds": 604800, "tone": "ok"},
+    ]
+    return raw
+
+
 AGENTS = {
     "agents": [
         # running, agent FG flag but in a BG workspace -> BG
@@ -124,68 +139,141 @@ class ActivityCollectorTests(unittest.TestCase):
         _, acc = self.run_at(raws, T0 + 150, agents=None)   # listing fails, last sample 150s old
         self.assertIsNone(acc["claude"]["activity"]["running"])
 
-    def test_delta_unavailable_when_provider_unavailable_or_different_reset(self):
-        for i in range(16):
-            self.run_at([raw_account("claude", 10 + i, T0 + i * 60)], T0 + i * 60)
-        _, acc = self.run_at([raw_account("claude", 25, T0 + 15 * 60, status="error")], T0 + 15 * 60 + 30)
-        self.assertEqual(acc["claude"]["activity"]["windows"][0]["status"], "unavailable")
-        # card now renders a different reset than the last stored observation
-        _, acc = self.run_at([raw_account("claude", 25, T0 + 15 * 60, reset=T0 + 9 * 3600)], T0 + 15 * 60 + 40)
-        self.assertEqual(acc["claude"]["activity"]["windows"][0]["delta15m"], None)
-        self.assertEqual(acc["claude"]["activity"]["windows"][0]["status"], "reset")
+    def feed(self, points, start=T0, fr=None, wr=None, src="codex", plan="plus", step=600):
+        """points: [(five_used, weekly_used)], one fresh observation per `step` seconds."""
+        acc = None
+        fr = fr or start + 4 * 3600
+        wr = wr or start + 5 * 86400
+        for i, (f, w) in enumerate(points):
+            t = start + i * step
+            _, acc = self.run_at([raw_pair(src, f, w, t, fr, wr, plan)], t + 5)
+        return acc[src]["activity"]["ruler"]
 
-    def test_delta_over_15_minutes_same_window(self):
-        for i in range(16):
-            meta, acc = self.run_at([raw_account("claude", 10 + i * 0.5, T0 + i * 60)], T0 + i * 60 + 5)
-        w = acc["claude"]["activity"]["windows"][0]
-        self.assertEqual(w, {"id": "five_hour", "delta15m": 7.5, "status": "ok"})
-        self.assertEqual(meta["deltaMinutes"], 15)
-        self.assertEqual(meta["sampledAt"], iso(T0 + 15 * 60).replace(".000", ""))
+    def test_ruler_from_integer_pairs_with_rounding_bounds_and_measured_opening(self):
+        # 5h 0 -> 60 while weekly 20 -> 32: ~20pp weekly per full 5h, integer reports.
+        pts = [(f, 20 + f // 5) for f in range(0, 61, 5)]
+        r = self.feed(pts)
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual((r["fiveHourId"], r["weeklyId"]), ("five_hour", "weekly"))
+        self.assertAlmostEqual(r["slotPct"], 20.0)
+        self.assertLess(r["slotLow"], 20.0)
+        self.assertGreater(r["slotHigh"], 20.0)
+        self.assertLessEqual((r["slotHigh"] - r["slotLow"]) / r["slotPct"], collect.MAX_REL_SPREAD)
+        self.assertEqual(r["slot"]["basis"], "measured")
+        self.assertEqual(r["slot"]["openedPct"], 20)
 
-    def test_irregular_seconds_and_same_minute_updates(self):
-        for offset, used in [(0, 10), (40, 14), (910, 20)]:
-            t = T0 + offset
-            _, accounts = self.run_at([raw_account("claude", used, t)], t)
-        self.assertEqual(accounts["claude"]["activity"]["windows"][0],
-                         {"id": "five_hour", "status": "ok", "estimated": True, "delta15m": 9})
+    def test_no_hardcoded_ratio_and_derived_opening(self):
+        # 3:1 ratio over two 5h windows of the same week; the current window opened at f=30.
+        wr = T0 + 5 * 86400
+        self.feed([(f, 10 + f * 3 // 10) for f in range(0, 51, 10)], fr=T0 + 4 * 3600, wr=wr)
+        start = T0 + 6 * 3600
+        r = self.feed([(30 + f, 40 + (30 + f) * 3 // 10) for f in range(0, 41, 10)],
+                      start=start, fr=start + 3 * 3600, wr=wr)
+        self.assertEqual(r["status"], "ok")
+        self.assertAlmostEqual(r["slotPct"], 30.0, delta=1.5)
+        self.assertEqual(r["slot"]["basis"], "derived")
+        self.assertAlmostEqual(r["slot"]["openedPct"], 49 - 30 * r["slotPct"] / 100, places=3)
+        self.assertLessEqual(r["slot"]["openedLow"], r["slot"]["openedPct"])
+        self.assertLessEqual(r["slot"]["openedPct"], r["slot"]["openedHigh"])
 
-    def test_bracket_limits_and_monotonicity(self):
-        def delta(points):
-            samples = [{"t": t, "u": u, "r": 5000} for t, u in points + [(1200, 30)]]
-            return collect.window_delta(samples, 1200, (1200, 5000, 30))
-        self.assertEqual(delta([(0, 10), (600, 20)]), (15, "estimated"))
-        self.assertEqual(delta([(0, 10), (601, 20)]), (None, "noBaseline"))
-        self.assertEqual(delta([(301, 10)]), (None, "noBaseline"))
-        self.assertEqual(delta([(300, 10), (600, 20), (700, 15)]), (None, "reset"))
+    def test_too_little_or_too_coarse_movement_is_insufficient(self):
+        self.assertEqual(self.feed([(0, 20), (10, 21), (20, 22)])["status"], "insufficient")
+        # same data at a ~10:1 ratio is still too coarse after integer rounding
+        self.assertEqual(self.feed([(f, 40 + f // 10) for f in range(0, 61, 5)], start=T0 + 43200)["status"],
+                         "insufficient")
+        # 60pp of 5h but weekly moved 2pp: integer rounding makes the ratio indefensible
+        self.assertEqual(self.feed([(0, 20), (30, 21), (60, 22)], start=T0 + 86400)["status"], "insufficient")
 
-    def test_cached_observation_is_not_a_new_sample_and_no_baseline(self):
-        for i in range(16):  # provider cache: observedAt never changes
-            _, acc = self.run_at([raw_account("claude", 10, T0)], T0 + i * 60)
-        w = acc["claude"]["activity"]["windows"][0]
-        self.assertIsNone(w["delta15m"])
-        self.assertEqual(w["status"], "stale")
+    def test_reset_inside_identity_and_changed_reset_start_new_segments(self):
+        self.feed([(0, 20), (30, 23), (60, 26)])
+        # usage drop under the same reset identity: anomaly, segment discarded
+        r = self.feed([(10, 26)], start=T0 + 7200, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400)
+        self.assertEqual(r["status"], "insufficient")
         state = json.loads(read(self.cfg["activityStateFile"]))
-        series = list(state["pools"].values())[0]["five_hour"]
-        self.assertEqual(len(series), 1)
+        segs = list(state["pairs"].values())[0]["segs"]
+        self.assertTrue(segs[-1].get("bad"))
+        # a different 5h reset is a new segment, never stitched onto the old one
+        r = self.feed([(0, 26), (30, 29)], start=T0 + 5 * 3600, fr=T0 + 9 * 3600, wr=T0 + 5 * 86400)
+        segs = list(json.loads(read(self.cfg["activityStateFile"]))["pairs"].values())[0]["segs"]
+        self.assertEqual(len(segs), 2)
+        self.assertEqual(segs[-1]["a"][1:], [0, 26])
+        self.assertEqual(r["status"], "insufficient")
 
-    def test_reset_between_samples_is_unavailable_not_zero(self):
-        self.run_at([raw_account("claude", 80, T0, reset=T0 + 300)], T0)
-        _, acc = self.run_at([raw_account("claude", 2, T0 + 900, reset=T0 + 300 + 18000)], T0 + 900)
-        w = acc["claude"]["activity"]["windows"][0]
-        self.assertEqual((w["delta15m"], w["status"]), (None, "reset"))
+    def test_plan_change_does_not_mix_ratios(self):
+        self.feed([(f, 20 + f // 10) for f in range(0, 61, 10)], plan="plus")
+        r = self.feed([(0, 30), (5, 30)], start=T0 + 6 * 3600, fr=T0 + 10 * 3600, plan="pro")
+        self.assertEqual(r["status"], "insufficient")
 
-    def test_stale_latest_and_missing_baseline(self):
-        _, acc = self.run_at([raw_account("claude", 10, T0)], T0 + 60)
-        self.assertEqual(acc["claude"]["activity"]["windows"][0]["status"], "noBaseline")
-        _, acc = self.run_at([raw_account("claude", 10, T0)], T0 + 11 * 60)
-        self.assertEqual(acc["claude"]["activity"]["windows"][0]["status"], "stale")
+    def test_inconsistent_segments_are_rejected(self):
+        wr = T0 + 5 * 86400
+        self.feed([(0, 10), (50, 15), (100 - 1, 20)], fr=T0 + 4 * 3600, wr=wr, step=1800)
+        start = T0 + 6 * 3600
+        r = self.feed([(0, 30), (50, 55), (90, 75)], start=start, fr=start + 4 * 3600, wr=wr, step=1800)
+        self.assertEqual(r["status"], "inconsistent")
 
-    def test_samples_bounded(self):
-        for i in range(300):
-            self.run_at([raw_account("claude", i / 10, T0 + i * 60)], T0 + i * 60)
+    def test_saturated_5h_and_stale_or_cached_observations_do_not_extend(self):
+        self.feed([(0, 20), (40, 24)])
+        self.feed([(100, 30)], start=T0 + 1800, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400)            # capped: closed, endpoint stays at 40
+        segs = list(json.loads(read(self.cfg["activityStateFile"]))["pairs"].values())[0]["segs"]
+        self.assertEqual(segs[-1]["b"][1:], [40, 24])
+        self.assertTrue(segs[-1]["closed"])
+        # cached provider observation (same observedAt) is not a new sample
+        raws = [raw_pair("claude", 10, 5, T0, T0 + 3600, T0 + 86400, "Pro")]
+        for i in range(3):
+            self.run_at(raws, T0 + i * 60)
         state = json.loads(read(self.cfg["activityStateFile"]))
-        series = list(state["pools"].values())[0]["five_hour"]
-        self.assertLessEqual(len(series), collect.MAX_SAMPLES)
+        self.assertEqual(sum(len(p["segs"]) for p in state["pairs"].values()), 2)
+
+    def test_missing_or_unverified_resets_and_unavailable_publish_no_ruler(self):
+        cases = {
+            "null 5h reset": dict(fr=None),
+            "5h reset beyond 5h": dict(fr=T0 + 6 * 3600),
+            "past weekly reset": dict(wr=T0 - 60),
+        }
+        for name, kw in cases.items():
+            with self.subTest(name):
+                fr = kw.get("fr", T0 + 3600) if "fr" in kw else T0 + 3600
+                wr = kw.get("wr", T0 + 86400)
+                _, acc = self.run_at([raw_pair("claude", 10, 5, T0, fr, wr, "Pro")], T0 + 5)
+                self.assertEqual(acc["claude"]["activity"]["ruler"], {"status": "unavailable"})
+        _, acc = self.run_at([raw_pair("claude", 10, 5, T0, T0 + 3600, T0 + 86400, "Pro", status="error")], T0)
+        self.assertEqual(acc["claude"]["activity"]["ruler"], {"status": "unavailable"})
+
+    def test_ambiguous_pool_real_antigravity_shape(self):
+        raw = raw_pair("antigravity", 4.006665945053101, 1.6686856746673584, T0, T0 + 3600, T0 + 86400, None)
+        raw["report"]["windows"] = [
+            {"id": "gemini-weekly", "label": "Gemini · Weekly", "usedPct": 1.67, "resetsAt": iso(T0 + 86400),
+             "durationSeconds": 604800, "tone": "ok", "summary": True, "shortLabel": "Gemini wk"},
+            {"id": "gemini-5h", "label": "Gemini · 5h", "usedPct": 4.01, "resetsAt": iso(T0 + 3600),
+             "durationSeconds": 18000, "tone": "ok"},
+            {"id": "3p-weekly", "label": "Claude and GPT · Weekly", "usedPct": 29.78,
+             "resetsAt": iso(T0 + 2 * 86400), "durationSeconds": 604800},
+            {"id": "3p-5h", "label": "Claude and GPT · 5h", "usedPct": 0, "remainingPct": 100,
+             "resetsAt": None, "durationSeconds": 18000},
+        ]
+        _, acc = self.run_at([raw], T0 + 5)
+        self.assertEqual(acc["antigravity"]["activity"]["ruler"], {"status": "ambiguous"})
+        state = json.loads(read(self.cfg["activityStateFile"]))
+        self.assertEqual(state.get("pairs"), {})
+
+    def test_legacy_v1_series_dropped_and_archive_bounded(self):
+        with open(self.cfg["activityStateFile"], "w") as f:
+            json.dump({"pools": {"x": {"five_hour": [{"t": T0, "u": 1, "r": T0}]}}, "preciseTimes": True}, f)
+        for i in range(collect.MAX_SEGMENTS + 10):
+            t = T0 + i * 3600
+            self.run_at([raw_pair("codex", 10, 5 + i * 0.01, t, t + 3600, T0 + 6 * 86400, "plus")], t)
+        state = json.loads(read(self.cfg["activityStateFile"]))
+        self.assertNotIn("pools", state)
+        self.assertEqual(state["v"], collect.ACTIVITY_VERSION)
+        segs = list(state["pairs"].values())[0]["segs"]
+        self.assertLessEqual(len(segs), collect.MAX_SEGMENTS)
+        self.assertEqual(set(segs[0]), {"p", "fr", "wr", "a", "b"})
+
+    def test_quantum(self):
+        self.assertEqual(collect.quantum(3), 0.5)
+        self.assertEqual(collect.quantum(3.0), 0.5)
+        self.assertAlmostEqual(collect.quantum(3.5), 0.05)
+        self.assertLess(collect.quantum(29.783689975738525), 1e-5)
 
     def test_no_identity_or_agent_detail_published_or_stored(self):
         raws = [raw_account("claude", 10, T0)]
@@ -197,7 +285,7 @@ class ActivityCollectorTests(unittest.TestCase):
             self.assertNotIn(secret, published)
             self.assertNotIn(secret, stored)
         self.assertEqual(oct(os.stat(self.cfg["activityStateFile"]).st_mode & 0o777), "0o600")
-        self.assertEqual(set(acc["claude"]["activity"]), {"running", "windows"})
+        self.assertEqual(set(acc["claude"]["activity"]), {"running", "ruler"})
 
     def test_activity_can_be_disabled(self):
         self.cfg["activity"] = False
@@ -283,38 +371,61 @@ const _iso = ms => new Date(ms).toISOString();
 """
 
 DOC = """
-const acct = {key: "claude", name: "Claude", status: "available", observedAt: _iso(_now - 120000),
-  activity: {running: 2, windows: [{id: "five_hour", delta15m: 3.25, status: "ok"},
-                                   {id: "weekly", delta15m: null, status: "reset"}]},
-  windows: [{id: "five_hour", label: "Session", resetsAt: _iso(_now + 3600000), usedPct: 20}, {id: "weekly", label: "Weekly", usedPct: 10}]};
+const H = 3600000;
+const five = (used, resetIn) => ({id: "five_hour", label: "Session", usedPct: used, remainingPct: 100 - used,
+  resetsAt: resetIn == null ? null : _iso(_now + resetIn), durationSeconds: 18000});
+const weekly = used => ({id: "weekly", label: "Weekly", usedPct: used, remainingPct: 100 - used,
+  resetsAt: _iso(_now + 50 * H), durationSeconds: 604800});
+const ruler = {status: "ok", fiveHourId: "five_hour", weeklyId: "weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
+  slot: {openedPct: 27, openedLow: 26.5, openedHigh: 27.5, basis: "measured"}};
+// 5h window started 2h ago (3h left): 40% elapsed.
+const acct = {key: "claude", name: "Claude", status: "available", successfulAt: _iso(_now - 120000),
+  activity: {running: 2, ruler}, windows: [five(30, 3 * H), weekly(30)]};
+const ag = {key: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
+  activity: {running: 0, ruler: {status: "ambiguous"}},
+  windows: [{...five(4, 1 * H), id: "gemini-5h"}, {...weekly(2), id: "gemini-weekly"},
+            {...five(0, null), id: "3p-5h"}, {...weekly(30), id: "3p-weekly"}]};
+const meta = (t = _now) => ({version: 2, sampledAt: _iso(t)});
 const docs = {
-  fresh: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now - 60000), deltaMinutes: 15},
-          accounts: [acct, {key: "codex", name: "Codex", status: "available", observedAt: _iso(_now),
-                            activity: {running: 0, windows: []},
-                            windows: [{id: "five_hour", label: "Session", usedPct: 0}]}]},
-  stale: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now - 200000), deltaMinutes: 15},
-          accounts: [acct]},
-  future: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now + 600000), deltaMinutes: 15},
-          accounts: [{...acct, observedAt: _iso(_now + 600000)}]},
-  oldObs: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now), deltaMinutes: 15},
-          accounts: [{...acct, observedAt: _iso(_now - 700000)}]},
-  unavailable: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now), deltaMinutes: 15},
-          accounts: [{...acct, status: "error"}]},
+  fresh: {generatedAt: _iso(_now), activity: meta(_now - 60000),
+          accounts: [acct, {key: "codex", name: "Codex", status: "available", successfulAt: _iso(_now),
+                            activity: {running: 0, ruler: {status: "insufficient"}},
+                            windows: [five(10, 4 * H), weekly(20)]}, ag]},
+  stale: {generatedAt: _iso(_now), activity: meta(_now - 200000), accounts: [acct]},
+  future: {generatedAt: _iso(_now), activity: meta(_now + 600000),
+          accounts: [{...acct, successfulAt: _iso(_now + 600000)}]},
+  oldObs: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, successfulAt: _iso(_now - 700000)}]},
+  unavailable: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, status: "error"}]},
+  fiveReset: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, windows: [five(30, -60000), weekly(30)]}]},
+  noSlot: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
+          ruler: {...ruler, slot: undefined}}}]},
+  contradict: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
+          ruler: {...ruler, slot: {openedPct: 5, openedLow: 4.5, openedHigh: 5.5, basis: "derived"}}}}]},
+  wide: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
+          ruler: {...ruler, slotLow: 6, slotHigh: 14, slot: undefined}}}]},
+  edge: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, windows: [five(30, 3 * H), weekly(96)],
+          activity: {running: 1, ruler: {...ruler, slot: {openedPct: 95, openedLow: 94.5, openedHigh: 95.5,
+          basis: "measured"}}}}]},
+  v1: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now), deltaMinutes: 15},
+          accounts: [{...acct, activity: {running: 1, windows: [{id: "five_hour", delta15m: 3.25, status: "ok"}]}}]},
   legacy: {generatedAt: _iso(_now), accounts: [{key: "claude", name: "Claude", status: "available",
-          windows: [{id: "five_hour", label: "Session", resetsAt: _iso(_now + 3600000), usedPct: 20}]}]},
+          windows: [five(20, 1 * H)]}]},
 };
 const flat = n => [n.textContent ?? "", ...(n.children || []).map(flat)].join("|");
+const nodes = (n, acc = []) => { acc.push(n); (n.children || []).forEach(c => nodes(c, acc)); return acc; };
+const shapes = () => nodes(elements.get("app")).filter(n => /\\b(cut|pace|slot|stripe)\\b/.test(n.className))
+  .map(n => n.className + "@" + n.style.left + (n.style.width ? "+" + n.style.width : ""));
 const out = {};
 for (const [k, d] of Object.entries(docs)) {
   render(d);
-  out[k] = {cards: elements.get("app").children.map(flat), meta: elements.get("meta").textContent};
+  out[k] = {cards: elements.get("app").children.map(flat), meta: elements.get("meta").textContent, shapes: shapes()};
 }
 out.btn = elements.get("modeActivity").textContent;
 out.activeBtn = elements.get("modeActivity").className;
 document.getElementById("modePaseo").onclick();
 out.savedMode = store["paseo-usage-mode"];
 render(docs.fresh);
-out.afterToggle = elements.get("app").children.map(flat);
+out.afterToggle = {cards: elements.get("app").children.map(flat), shapes: shapes()};
 console.log(JSON.stringify(out));
 """
 
@@ -336,41 +447,73 @@ class ActivityRenderTests(unittest.TestCase):
     def test_default_mode_is_original(self):
         out = self.run_js("en")
         joined = " ".join(out["fresh"]["cards"])
-        self.assertNotIn("BG", joined)
-        self.assertNotIn("pp", joined)
+        for word in ("BG", "pp", "elapsed", "full 5h"):
+            self.assertNotIn(word, joined)
+        self.assertEqual(out["fresh"]["shapes"], [])
         self.assertEqual(out["activeBtn"], "btn")
 
     def test_activity_mode_en(self):
         out = self.run_js("en", '"paseo-usage-mode": "activity"')
-        claude, codex = out["fresh"]["cards"]
+        claude, codex, ag = out["fresh"]["cards"]
         self.assertIn("|BG 2|", claude)
-        self.assertIn("15m 3.25pp", claude)
-        self.assertNotIn("15m n/a", claude)      # reset -> unavailable, not zero
-        self.assertIn("|BG 0|", codex)        # real zero stays zero
-        self.assertNotIn("15m n/a", codex)       # missing delta entry
-        # BG count stale after ~3 missed polls, but delta freshness is independent
+        self.assertIn("40% of 5h elapsed · 30% used", claude)
+        self.assertIn("1 full 5h ≈ 10pp weekly · this 5h 3 of 10pp · 6.7–7.3 full 5h left", claude)
+        self.assertNotIn("15m", claude)
+        shapes = out["fresh"]["shapes"]
+        paces = [float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("pace@")]
+        self.assertAlmostEqual(paces[0], 60, places=2)            # 100 - 40% elapsed on the remaining bar
+        self.assertIn("stripe@70%+3%", shapes)                    # actual: weekly used 27 -> 30
+        self.assertIn("slot@63%+10%", shapes)                     # potential full slot from opening 27
+        cuts = sorted(float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("cut@"))
+        self.assertEqual(cuts, [3, 13, 23, 33, 43, 53, 63, 73, 83, 93])
+        # insufficient ratio: plain weekly bar, 5h benchmark still shown
+        self.assertIn("20% of 5h elapsed · 10% used", codex)
+        self.assertNotIn("full 5h", codex)
+        self.assertIn("|BG 0|", codex)
+        # ambiguous pool: no ruler; started gemini 5h benchmarked, 3p 5h without reset is not
+        self.assertIn("80% of 5h elapsed · 4% used", ag)
+        self.assertEqual(ag.count("elapsed"), 1)
+        self.assertNotIn("full 5h", ag)
+        # BG count stale after ~3 missed polls; overlays depend on the observation instead
         self.assertIn("BG —", out["stale"]["cards"][0])
-        self.assertIn("15m 3.25pp", out["stale"]["cards"][0])
-        # far-future timestamps rejected for both
-        self.assertIn("BG —", out["future"]["cards"][0])
-        self.assertNotIn("3.25", out["future"]["cards"][0])
-        # old observation or unavailable provider: no delta presented as current
-        self.assertIn("|BG 2|", out["oldObs"]["cards"][0])
-        self.assertNotIn("3.25", out["oldObs"]["cards"][0])
-        self.assertNotIn("3.25", out["unavailable"]["cards"][0])
+        self.assertIn("full 5h", out["stale"]["cards"][0])
+        for case in ("future", "oldObs", "unavailable"):
+            with self.subTest(case):
+                self.assertNotIn("elapsed", out[case]["cards"][0])
+                self.assertNotIn("full 5h", out[case]["cards"][0])
+                self.assertEqual(out[case]["shapes"], [])
+        # 5h reset already passed on a stale card: no fake new window, no footprint; ruler still shown
+        reset = out["fiveReset"]["cards"][0]
+        self.assertNotIn("elapsed", reset)
+        self.assertNotIn("this 5h", reset)
+        self.assertIn("1 full 5h ≈ 10pp weekly", reset)
+        self.assertFalse(any(x.startswith(("slot", "stripe", "pace")) for x in out["fiveReset"]["shapes"]))
+        # no opening point: ruler anchored at the current edge, no footprint
+        self.assertNotIn("this 5h", out["noSlot"]["cards"][0])
+        self.assertIn("cut@60%", out["noSlot"]["shapes"])
+        self.assertNotIn("this 5h", out["contradict"]["cards"][0])
+        # slot box near the full end is clipped to the bar, not shifted
+        self.assertIn("slot@0%+5%", out["edge"]["shapes"])
+        # wide bounds: shown as a range, slot equivalents withheld
+        self.assertIn("1 full 5h ≈ 6–14pp weekly", out["wide"]["cards"][0])
+        self.assertNotIn("full 5h left", out["wide"]["cards"][0])
+        # old v1 payload: no stripe, no ruler, no crash
+        self.assertNotIn("3.25", out["v1"]["cards"][0])
+        self.assertNotIn("full 5h", out["v1"]["cards"][0])
         self.assertIn("Activity data unavailable", out["legacy"]["meta"])
         self.assertIn("BG —", out["legacy"]["cards"][0])
         self.assertEqual(out["btn"], "Activity")
         self.assertEqual(out["activeBtn"], "btn active")
         self.assertEqual(out["savedMode"], "paseo")
-        self.assertNotIn("BG", " ".join(out["afterToggle"]))
+        self.assertNotIn("BG", " ".join(out["afterToggle"]["cards"]))
+        self.assertEqual(out["afterToggle"]["shapes"], [])
 
     def test_activity_mode_ko(self):
         out = self.run_js("ko-KR", '"paseo-usage-mode": "activity"')
         claude = out["fresh"]["cards"][0]
         self.assertIn("|BG 2개|", claude)
-        self.assertIn("15분 3.25%p", claude)
-        self.assertNotIn("15분 비교 불가", claude)
+        self.assertIn("5시간 중 40% 경과 · 30% 사용", claude)
+        self.assertIn("5시간 1회분 ≈ 주간 10%p · 이번 5시간 3/10%p · 5시간 6.7–7.3회분 남음", claude)
         self.assertEqual(out["btn"], "활동")
 
     def test_narrow_width_layout_rules(self):

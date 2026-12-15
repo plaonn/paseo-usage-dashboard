@@ -20,17 +20,23 @@ DEFAULT_ORDER = {"claude": 0, "codex": 1, "antigravity": 2}
 HEARTBEAT_SEC = 300
 
 # Activity mode (aggregate only). Samples stay local; only derived numbers are published.
-ACTIVITY_VERSION = 1
+ACTIVITY_VERSION = 2
 ACTIVITY_SAMPLE_SEC = 60          # local `paseo ls` cadence, independent of usage heartbeat
-DELTA_WINDOW_SEC = 15 * 60        # comparison span
-MAX_BRACKET_SEC = 10 * 60
-FRESH_SEC = 10 * 60               # quota delta: latest observation (5-min provider cache) must be this recent
 RUNNING_FRESH_SEC = 180           # BG count: ~60s cadence, so >~3 missed polls is no longer live
 FUTURE_SKEW_SEC = 60              # timestamps further in the future are rejected
 RESET_TOLERANCE_SEC = 120         # resetsAt jitter still counts as the same accounting window
-MAX_SAMPLES = 120                 # per pool/window, observations (~2h at one per minute)
-MAX_SAMPLE_AGE_SEC = 3 * 3600
+FIVE_HOUR_SEC = 5 * 3600
+WEEK_SEC = 7 * 86400
 
+# Weekly ruler: weekly percentage points consumed by one full 5h window, measured only
+# from paired observations of the same pool whose plan and both reset identities did
+# not change. Only segment endpoints are kept locally (no per-minute history).
+PAIR_KEEP_SEC = 14 * 86400        # ~two weekly windows of archived segments
+MAX_SEGMENTS = 80                 # per pool
+MIN_SEGMENT_DF = 10               # 5h pp a segment must move to contribute
+MIN_TOTAL_DF = 50                 # total measured 5h pp before any ratio is shown
+MAX_REL_SPREAD = 0.25             # (high - low) / ratio after rounding bounds
+MAX_OPEN_SPREAD = 0.5             # opening point bounds must be within half a slot
 
 def find_paseo(cfg):
     if cfg.get("paseoBin"):
@@ -215,106 +221,183 @@ def observed_usage(w):
     return used if type(used) in (int, float) and 0 <= used <= 100 else None
 
 
-def record_samples(state, raw_accounts, sanitized, now):
-    """Keep distinct observations at provider precision, bounded by age and count."""
-    if not state.get("preciseTimes"):
-        state["pools"] = {}  # legacy minute buckets cannot establish exact baselines
-        state["preciseTimes"] = True
-    pools = state.setdefault("pools", {})
-    refs = {}
+def quantum(v):
+    """Half of the reporting step: integer reports may hide up to 0.5pp."""
+    v = float(v)
+    if v.is_integer():
+        return 0.5
+    text = repr(v)
+    decimals = len(text.split(".", 1)[1]) if "." in text and "e" not in text else 6
+    return 0.5 * 10 ** -min(decimals, 6)
+
+
+def pair_windows(windows):
+    """Exactly one 5h and one weekly window, else None (ambiguous or unpaired pool)."""
+    five = [w for w in windows or [] if w.get("durationSeconds") == FIVE_HOUR_SEC and w.get("id")]
+    week = [w for w in windows or [] if w.get("durationSeconds") == WEEK_SEC and w.get("id")]
+    if len(five) == 1 and len(week) == 1:
+        return five[0], week[0]
+    return None
+
+
+def pair_status(windows):
+    five = sum(1 for w in windows or [] if w.get("durationSeconds") == FIVE_HOUR_SEC)
+    week = sum(1 for w in windows or [] if w.get("durationSeconds") == WEEK_SEC)
+    return "ambiguous" if five > 1 or week > 1 else "unpaired"
+
+
+def card_observation(acct, now):
+    obs = parse_iso(acct.get("observedAt") or acct.get("successfulAt"))
+    return obs if obs is not None and obs <= now + FUTURE_SKEW_SEC else None
+
+
+def paired_point(acct, now):
+    """(obs, five, weekly, fu, wu, fr, wr) for a verified live pair, else None."""
+    if acct.get("status") != "available":
+        return None
+    obs = card_observation(acct, now)
+    pair = pair_windows(acct.get("windows"))
+    if obs is None or pair is None:
+        return None
+    five, week = pair
+    fu, wu = observed_usage(five), observed_usage(week)
+    fr, wr = parse_iso(five.get("resetsAt")), parse_iso(week.get("resetsAt"))
+    if None in (fu, wu, fr, wr):
+        return None
+    if not (obs < fr <= obs + FIVE_HOUR_SEC + RESET_TOLERANCE_SEC):
+        return None
+    if not (obs < wr <= obs + WEEK_SEC + RESET_TOLERANCE_SEC):
+        return None
+    return obs, five, week, fu, wu, fr, wr
+
+
+def same_identity(seg, plan, fr, wr):
+    return (seg.get("p") == plan and abs(seg["fr"] - fr) <= RESET_TOLERANCE_SEC
+            and abs(seg["wr"] - wr) <= RESET_TOLERANCE_SEC)
+
+
+def record_pairs(state, refs, sanitized, now):
+    """Extend the current (plan, 5h reset, weekly reset) segment of each pool."""
+    state.pop("pools", None)          # v1 per-window 15-minute series are no longer used
+    state.pop("preciseTimes", None)   # (also after a rollback to v1 and upgrade again)
+    state["v"] = ACTIVITY_VERSION
+    pairs = state.setdefault("pairs", {})
+    for acct in sanitized:
+        point = paired_point(acct, now)
+        ref = refs.get(acct["key"])
+        if point is None or ref is None:
+            continue
+        obs, five, week, fu, wu, fr, wr = point
+        ids = [str(five["id"]), str(week["id"])]
+        arch = pairs.get(ref)
+        if not arch or arch.get("ids") != ids:
+            arch = pairs[ref] = {"ids": ids, "segs": []}
+        segs = arch["segs"]
+        seg = segs[-1] if segs else None
+        plan = acct.get("plan")
+        if seg is None or not same_identity(seg, plan, fr, wr):
+            if fu < 100 and wu < 100:
+                segs.append({"p": plan, "fr": fr, "wr": wr, "a": [obs, fu, wu], "b": [obs, fu, wu]})
+            continue
+        last = seg["b"]
+        if seg.get("bad") or seg.get("closed") or obs <= last[0]:
+            continue
+        if fu < last[1] - 2 * quantum(fu) or wu < last[2] - 2 * quantum(wu):
+            seg["bad"] = True       # usage went down inside one identity: reset or anomaly
+        elif fu >= 100 or wu >= 100:
+            seg["closed"] = True    # saturated: keep the last unsaturated endpoint
+        else:
+            seg["b"] = [obs, fu, wu]
+    for ref in list(pairs):
+        segs = [s for s in pairs[ref].get("segs", []) if now - s["b"][0] <= PAIR_KEEP_SEC][-MAX_SEGMENTS:]
+        if segs:
+            pairs[ref]["segs"] = segs
+        else:
+            del pairs[ref]
+
+
+def segment_interval(df, dw, qf, qw):
+    return max(0.0, dw - qw) / (df + qf), (dw + qw) / (df - qf)
+
+
+def estimate_ratio(segs, plan):
+    """Weekly pp per 5h pp with rounding bounds, or (None, reason)."""
+    parts = []
+    for s in segs:
+        if s.get("bad") or s.get("p") != plan:
+            continue
+        a, b = s["a"], s["b"]
+        df, dw = b[1] - a[1], b[2] - a[2]
+        qf, qw = quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])
+        if df >= MIN_SEGMENT_DF and dw >= -qw:
+            parts.append((df, dw, qf, qw))
+    tot = [sum(p[i] for p in parts) for i in range(4)]
+    DF, DW, QF, QW = tot
+    if DF < MIN_TOTAL_DF or DW - QW <= 0:
+        return None, "insufficient"
+    k = DW / DF
+    lo, hi = segment_interval(DF, DW, QF, QW)
+    if (hi - lo) / k > MAX_REL_SPREAD:
+        return None, "insufficient"
+    for p in parts:
+        plo, phi = segment_interval(*p)
+        if phi < lo or plo > hi:
+            return None, "inconsistent"
+    return (k, lo, hi), "ok"
+
+
+def build_ruler(state, ref, acct, now):
+    """Derived weekly ruler for one card; only aggregate numbers, no history."""
+    if acct.get("status") != "available":
+        return {"status": "unavailable"}
+    if pair_windows(acct.get("windows")) is None:
+        return {"status": pair_status(acct.get("windows"))}
+    point = paired_point(acct, now)
+    if point is None:
+        return {"status": "unavailable"}
+    obs, five, week, fu, wu, fr, wr = point
+    arch = state.get("pairs", {}).get(ref) or {}
+    if arch.get("ids") != [str(five["id"]), str(week["id"])]:
+        return {"status": "insufficient"}
+    plan = acct.get("plan")
+    segs = arch.get("segs", [])
+    est, status = estimate_ratio(segs, plan)
+    if est is None:
+        return {"status": status}
+    k, lo, hi = est
+    out = {"status": "ok", "fiveHourId": five["id"], "weeklyId": week["id"],
+           "slotPct": round(100 * k, 3), "slotLow": round(100 * lo, 3), "slotHigh": round(100 * hi, 3)}
+    seg = segs[-1] if segs else None
+    if seg is not None and not seg.get("bad") and same_identity(seg, plan, fr, wr):
+        _, af, aw = seg["a"]
+        qf, qw = quantum(af), quantum(aw)
+        opened = aw - k * af
+        o_lo = max(0.0, aw - qw - hi * (af + qf))
+        o_hi = min(wu + quantum(wu), aw + qw - lo * max(0.0, af - qf))
+        if o_lo <= opened <= o_hi and o_hi - o_lo <= MAX_OPEN_SPREAD * 100 * k:
+            out["slot"] = {"openedPct": round(opened, 3), "openedLow": round(o_lo, 3),
+                           "openedHigh": round(o_hi, 3), "basis": "measured" if af == 0 else "derived"}
+    return out
+
+
+def build_activity(state, refs, running, sanitized, now, sampled_at):
+    """Attach only derived, aggregate fields to each sanitized account."""
+    for acct in sanitized:
+        acct["activity"] = {
+            "running": running.get(acct["key"]),
+            "ruler": build_ruler(state, refs.get(acct["key"]), acct, now),
+        }
+    return {"version": ACTIVITY_VERSION, "sampledAt": minute_iso(sampled_at) if sampled_at else None}
+
+
+def pool_refs(raw_accounts, sanitized):
     ordered = sorted(
         raw_accounts,
         key=lambda x: (DEFAULT_ORDER.get(x.get("sourceId") or "", 99), x.get("id", "")),
     )
     kept = [a for a in ordered
             if not (a.get("defaultEnabled") is False and (a.get("report") or {}).get("status") != "available")]
-    for raw, acct in zip(kept, sanitized):
-        ref = pool_ref(raw.get("id") or acct["key"])
-        refs[acct["key"]] = ref
-        if acct.get("status") != "available":
-            continue
-        obs = parse_iso(acct.get("observedAt") or acct.get("successfulAt"))
-        if obs is None or obs > now + FUTURE_SKEW_SEC:
-            continue
-        for w in acct.get("windows") or []:
-            used = observed_usage(w)
-            if used is None or not w.get("id"):
-                continue
-            series = pools.setdefault(ref, {}).setdefault(str(w["id"]), [])
-            if series and series[-1]["t"] >= obs:
-                continue
-            series.append({"t": obs, "u": used, "r": parse_iso(w.get("resetsAt"))})
-    for ref in list(pools):
-        for wid in list(pools[ref]):
-            s = [x for x in pools[ref][wid] if now - x["t"] <= MAX_SAMPLE_AGE_SEC][-MAX_SAMPLES:]
-            if s:
-                pools[ref][wid] = s
-            else:
-                del pools[ref][wid]
-        if not pools[ref]:
-            del pools[ref]
-    return refs
-
-
-def window_delta(series, now, current=None):
-    """Compare the card observation with its exact or bracketed 15-minute baseline."""
-    if current is None:
-        return None, "unavailable"
-    if not series:
-        return None, "noBaseline"
-    latest = series[-1]
-    if latest["t"] != current[0] or latest["u"] != current[2]:
-        return None, "stale"
-    if latest["r"] is None or current[1] is None or abs(latest["r"] - current[1]) > RESET_TOLERANCE_SEC:
-        return None, "reset"
-    if not (-FUTURE_SKEW_SEC <= now - latest["t"] <= FRESH_SEC):
-        return None, "stale"
-    target = latest["t"] - DELTA_WINDOW_SEC
-    start = next((i for i in reversed(range(len(series))) if series[i]["t"] <= target), None)
-    if start is None:
-        return None, "noBaseline"
-    if current[1] <= now:
-        return None, "reset"
-    span = series[start:]
-    for sample in span:
-        if sample["r"] is None or sample["r"] <= now or abs(sample["r"] - latest["r"]) > RESET_TOLERANCE_SEC:
-            return None, "reset"
-        if type(sample["u"]) not in (int, float) or not 0 <= sample["u"] <= 100:
-            return None, "unavailable"
-    if any(a["t"] >= b["t"] or a["u"] > b["u"] for a, b in zip(span, span[1:])):
-        return None, "reset"
-    left, right = span[:2]
-    base = left["u"]
-    estimated = left["t"] != target
-    if estimated:
-        gap = right["t"] - left["t"]
-        if gap > MAX_BRACKET_SEC:
-            return None, "noBaseline"
-        base += (right["u"] - base) * ((target - left["t"]) / gap)
-    return round(latest["u"] - base, 6), "estimated" if estimated else "ok"
-
-
-def build_activity(state, refs, running, sanitized, now, sampled_at):
-    """Attach only derived, aggregate fields to each sanitized account."""
-    for acct in sanitized:
-        series = state.get("pools", {}).get(refs.get(acct["key"]), {})
-        obs = parse_iso(acct.get("observedAt") or acct.get("successfulAt"))
-        deltas = []
-        for w in acct.get("windows") or []:
-            cur = None
-            if acct.get("status") == "available" and obs is not None and obs <= now + FUTURE_SKEW_SEC:
-                cur = (obs, parse_iso(w.get("resetsAt")), observed_usage(w))
-            d, st = window_delta(series.get(str(w.get("id"))), now, cur)
-            entry = {"id": w.get("id"), "delta15m": d, "status": st}
-            if st == "estimated":
-                entry.update(status="ok", estimated=True)
-            deltas.append(entry)
-        acct["activity"] = {
-            "running": running.get(acct["key"]),
-            "windows": deltas,
-        }
-    return {"version": ACTIVITY_VERSION, "sampledAt": minute_iso(sampled_at) if sampled_at else None,
-            "deltaMinutes": DELTA_WINDOW_SEC // 60}
+    return {acct["key"]: pool_ref(raw.get("id") or acct["key"]) for raw, acct in zip(kept, sanitized)}
 
 
 def collect_activity(cfg, paseo_bin, raw_accounts, sanitized, now, agents_fn=list_agents):
@@ -332,7 +415,8 @@ def collect_activity(cfg, paseo_bin, raw_accounts, sanitized, now, agents_fn=lis
         sampled_at = now if agents is not None else last.get("at")
         if agents is not None:
             state["running"] = {"at": now, "counts": running}
-    refs = record_samples(state, raw_accounts, sanitized, now)
+    refs = pool_refs(raw_accounts, sanitized)
+    record_pairs(state, refs, sanitized, now)
     if sampled_at is None or not (-FUTURE_SKEW_SEC <= now - sampled_at <= RUNNING_FRESH_SEC):
         running = {a["key"]: None for a in sanitized}
     meta = build_activity(state, refs, running, sanitized, now, sampled_at)

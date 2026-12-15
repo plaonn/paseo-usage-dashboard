@@ -149,18 +149,20 @@
     flex: 0 0 auto;
   }
   .act-chip.na { color: var(--dim); }
-  .recent { position: relative; display: block; width: 100%; height: 24px; margin: -9px 0;
-    padding: 9px 0; border: 0; background: transparent; cursor: help; }
-  .recent .bar { display: flex; }
-  .recent i { border-radius: 0; }
-  .stripe { background: repeating-linear-gradient(115deg, #b7becb 0 2px, #555e70 2px 4px); }
-  .recent-tip { display: none; position: absolute; z-index: 2; right: 0; bottom: 100%;
-    background: var(--fg); color: var(--bg); padding: 3px 7px; border-radius: 5px; }
-  .recent:focus-visible .recent-tip, .recent.open .recent-tip { display: block; }
-  @media (hover: hover) { .recent:hover .recent-tip { display: block; } }
-  .recent.dismissed .recent-tip { display: none; }
+  .meter { position: relative; display: block; }
+  .meter .bar { position: relative; }
+  .bar i.cut { position: absolute; border-radius: 0; top: 0; bottom: 0; height: auto; width: 2px; margin-left: -1px; background: var(--card); }
+  .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px;
+    background: var(--fg); border-radius: 1px; }
+  .slot { position: absolute; top: -3px; bottom: -3px; border: 1px solid var(--fg);
+    border-radius: 3px; opacity: 0.8; }
+  .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
+    background: repeating-linear-gradient(115deg, #b7becb 0 2px, #555e70 2px 4px); }
+  .act-sub { color: var(--dim); font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
   @media (forced-colors: active) {
-    .stripe { forced-color-adjust: none; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
+    .bar i.stripe { forced-color-adjust: none; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
+    .pace { background: CanvasText; }
+    .slot { border-color: CanvasText; }
   }
   @media (max-width: 420px) {
     header { flex-wrap: wrap; }
@@ -201,7 +203,10 @@ const STALE_MIN = 20;
 const ORDER_KEY = "paseo-usage-order";
 const MODE_KEY = "paseo-usage-mode";
 const RUNNING_FRESH_MS = 180000;   // BG count: ~60s collector; stale after ~2-3 missed polls
-const DELTA_FRESH_MS = 600000;     // quota delta: 5-min provider cache
+const OBS_FRESH_MS = 600000;       // activity overlays need a recent observation (5-min provider cache)
+const FIVE_HOUR_S = 18000;
+const WEEK_S = 604800;
+const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
 const FUTURE_SKEW_MS = 60000;
 const IS_KO = (navigator.language || "").toLowerCase().startsWith("ko");
 let lastDoc = null;
@@ -216,7 +221,10 @@ const T = IS_KO ? {
   running: n => "BG " + n + "개",
   runningNA: "BG —",
   runningNATip: "실행 중인 BG 수를 확인할 수 없음",
-  delta: (v, m, est) => m + "분 " + (est ? "약 " : "") + v + "%p" + (est ? " · 추정" : ""),
+  elapsed: (e, u) => "5시간 중 " + e + "% 경과" + (u == null ? "" : " · " + u + "% 사용"),
+  slot: s => "5시간 1회분 ≈ 주간 " + s + "%p",
+  slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p",
+  slotsLeft: n => "5시간 " + n + "회분 남음",
   activityMissing: "활동 데이터 없음",
   done: "완료",
   updated: x => "마지막 갱신 " + x,
@@ -255,7 +263,10 @@ const T = IS_KO ? {
   running: n => "BG " + n,
   runningNA: "BG —",
   runningNATip: "Running BG count unavailable",
-  delta: (v, m, est) => m + "m " + (est ? "≈" : "") + v + "pp" + (est ? " · estimated" : ""),
+  elapsed: (e, u) => e + "% of 5h elapsed" + (u == null ? "" : " · " + u + "% used"),
+  slot: s => "1 full 5h ≈ " + s + "pp weekly",
+  slotNow: (a, s) => "this 5h " + a + " of " + s + "pp",
+  slotsLeft: n => n + " full 5h left",
   activityMissing: "Activity data unavailable",
   done: "Done",
   updated: x => "Updated " + x,
@@ -310,9 +321,8 @@ function isFresh(iso, nowMs, maxAgeMs) {
 
 function activityState(doc, nowMs) {
   const act = doc && doc.activity;
-  if (!act || typeof act !== "object") return { present: false, ok: false, minutes: 15 };
-  const minutes = Number.isFinite(act.deltaMinutes) ? act.deltaMinutes : 15;
-  return { present: true, ok: isFresh(act.sampledAt, nowMs, RUNNING_FRESH_MS), minutes, nowMs };
+  if (!act || typeof act !== "object") return { present: false, ok: false, nowMs };
+  return { present: true, ok: isFresh(act.sampledAt, nowMs, RUNNING_FRESH_MS), nowMs };
 }
 
 function fmtRunning(a, st, tr) {
@@ -321,38 +331,101 @@ function fmtRunning(a, st, tr) {
   return { text: tr.runningNA, na: true };
 }
 
-function recentBar(bar, a, w, remaining, st, tr) {
-  if (!st.present || st.minutes !== 15 || a.status !== "available" ||
-      !isFresh(a.observedAt || a.successfulAt, st.nowMs, DELTA_FRESH_MS) ||
-      !(Date.parse(w.resetsAt) > st.nowMs) || !Number.isFinite(remaining) ||
-      remaining < 0 || !w.id || !Array.isArray(a.activity?.windows)) return bar;
-  const d = a.activity.windows.find(x => x && x.id === w.id);
-  if (d?.status !== "ok" || !Number.isFinite(d.delta15m) || d.delta15m <= 0 ||
-      remaining + d.delta15m > 100.000001 ||
-      (d.estimated !== undefined && typeof d.estimated !== "boolean")) return bar;
+const num = v => typeof v === "number" && Number.isFinite(v);
+const r1 = v => String(Math.round(v * 10) / 10);
+const clamp = v => Math.max(0, Math.min(100, v));
+const pos = (node, left, width) => {
+  node.style.left = clamp(left) + "%";
+  if (width != null) node.style.width = Math.max(0, clamp(left + width) - clamp(left)) + "%";
+  return node;
+};
 
-  const stripe = el("span", "stripe");
-  stripe.style.width = d.delta15m + "%";
-  bar.append(stripe);
-  const value = d.estimated ? (Math.round(d.delta15m * 10) / 10 || "<0.1") : d.delta15m;
-  const label = tr.delta(value, st.minutes, d.estimated);
-  const button = el("button", "recent");
-  button.type = "button";
-  button.setAttribute("aria-label", label);
-  button.append(bar, el("span", "recent-tip", label));
-  button.onclick = () => {
-    button.classList.remove("dismissed");
-    button.classList.toggle("open");
-    button.focus({preventScroll: true});
-  };
-  button.onkeydown = e => {
-    if (e.key === "Escape") {
-      button.classList.remove("open");
-      button.classList.add("dismissed");
+// Current observation of a live card; overlays never extrapolate past a reset.
+function liveCard(a, st) {
+  return st.present && a.status === "available" &&
+    isFresh(a.observedAt || a.successfulAt, st.nowMs, OBS_FRESH_MS);
+}
+
+// Fraction of a verified, started 5h window that has elapsed (time only, not usage).
+function fiveHourElapsed(w, nowMs) {
+  if (w.durationSeconds !== FIVE_HOUR_S) return null;
+  const reset = Date.parse(w.resetsAt || "");
+  if (!Number.isFinite(reset) || reset <= nowMs) return null;
+  const elapsed = nowMs - (reset - FIVE_HOUR_S * 1000);
+  if (elapsed < 0) return null;
+  return Math.min(1, elapsed / (FIVE_HOUR_S * 1000));
+}
+
+function validRuler(a, w, nowMs) {
+  const r = a.activity && a.activity.ruler;
+  if (!r || r.status !== "ok" || w.durationSeconds !== WEEK_S || r.weeklyId !== w.id) return null;
+  if (!(Date.parse(w.resetsAt || "") > nowMs)) return null;
+  if (![r.slotPct, r.slotLow, r.slotHigh].every(num) ||
+      !(0 < r.slotLow && r.slotLow <= r.slotPct && r.slotPct <= r.slotHigh && r.slotHigh <= 100)) return null;
+  return r;
+}
+
+function currentSlot(a, r, weeklyUsed, nowMs) {
+  const s = r.slot;
+  if (!s || !num(s.openedPct) || !num(s.openedLow) || !num(s.openedHigh) || !num(weeklyUsed)) return null;
+  const five = (a.windows || []).find(x => x && x.id === r.fiveHourId);
+  if (!five || fiveHourElapsed(five, nowMs) == null) return null;
+  if (!(s.openedLow <= s.openedPct && s.openedPct <= s.openedHigh && s.openedPct >= 0)) return null;
+  const actual = weeklyUsed - s.openedPct;
+  if (actual < -1 || actual > r.slotHigh + 1) return null;   // contradicts the measured ratio
+  return { opened: s.openedPct, actual: Math.max(0, actual) };
+}
+
+function fmtSlotPct(r) {
+  return (r.slotHigh - r.slotLow) / r.slotPct <= 0.1
+    ? r1(r.slotPct) : Math.round(r.slotLow) + "–" + Math.round(r.slotHigh);
+}
+
+function fmtSlotsLeft(rem, r) {
+  const lo = rem / r.slotHigh, hi = rem / r.slotLow;
+  if (hi - lo <= 0.5) return "≈" + r1(rem / r.slotPct);
+  if (hi - lo <= 1.5) return r1(lo) + "–" + r1(hi);
+  return null;
+}
+
+// Activity-only overlays. Returns {meter, lines}; the native bar is left untouched otherwise.
+function activityMeter(bar, a, w, remaining, st, tr) {
+  const lines = [];
+  if (!liveCard(a, st)) return { meter: bar, lines };
+  const meter = el("div", "meter");
+  meter.append(bar);
+  const used = num(remaining) ? 100 - remaining : null;
+  const e = fiveHourElapsed(w, st.nowMs);
+  if (e != null) {
+    const mark = pos(el("span", "pace"), 100 - e * 100);
+    mark.setAttribute("aria-hidden", "true");
+    meter.append(mark);
+    lines.push(tr.elapsed(Math.round(e * 100), used == null ? null : Math.round(used)));
+  }
+  const r = num(remaining) ? validRuler(a, w, st.nowMs) : null;
+  if (r) {
+    const slot = currentSlot(a, r, used, st.nowMs);
+    const anchor = slot ? 100 - slot.opened : remaining;
+    if (r.slotPct >= MIN_CUT_PCT) {
+      const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
+      for (let n = n0; n <= n1; n++) {
+        const x = anchor + n * r.slotPct;
+        if (x > 0.5 && x < 99.5 && (slot || n !== 0)) bar.append(pos(el("i", "cut"), x));
+      }
     }
-  };
-  button.onblur = () => button.classList.remove("open", "dismissed");
-  return button;
+    lines.push(tr.slot(fmtSlotPct(r)));
+    if (slot) {
+      const right = 100 - slot.opened;
+      bar.append(pos(el("i", "stripe"), right - slot.actual, slot.actual));
+      const box = pos(el("span", "slot"), right - r.slotPct, r.slotPct);
+      box.setAttribute("aria-hidden", "true");
+      meter.append(box);
+      lines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct)));
+    }
+    const left = fmtSlotsLeft(remaining, r);
+    if (left) lines.push(tr.slotsLeft(left));
+  }
+  return { meter, lines };
 }
 
 function syncModeButtons() {
@@ -603,7 +676,7 @@ function render(doc) {
       top.append(el("span", "row-label", w.label || w.id));
       top.append(el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem))));
 
-      const bar = el(activityOn ? "span" : "div", "bar");
+      const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
       if (rem != null) {
         const tone = resolveTone(w, forecastAt, now, pace);
@@ -612,9 +685,11 @@ function render(doc) {
         bar.append(fill);
       }
 
-      row.append(top, activityOn ? recentBar(bar, a, w, remaining, actSt, T) : bar);
+      const extra = activityOn ? activityMeter(bar, a, w, rem, actSt, T) : null;
+      row.append(top, extra ? extra.meter : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) row.append(el("div", "sub", subText));
+      if (extra && extra.lines.length) row.append(el("div", "act-sub", extra.lines.join(" · ")));
       card.append(row);
     }
 
