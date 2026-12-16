@@ -259,7 +259,7 @@ async function checkPixelRows(browser, density) {
       await claude.locator(".pool-hit").first().click();
       assert.match(await claude.locator(".act-detail:visible").innerText(), early);
       await claude.locator(".pool-hit").first().click();
-      assert.match(await agyCard.locator('[data-window-id="gemini-5h"] .usable').innerText(), /≈20%/);
+      assert.match(await agyCard.locator('[data-window-id="gemini-5h"] .usable:visible').innerText(), /≈20%/);
       const preliminary = page.locator(".card").nth(1);
       assert.match(await preliminary.locator(".act-detail").first().textContent(), /25.3–80%/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -270,10 +270,24 @@ async function checkPixelRows(browser, density) {
       await refresh();
       await longRow.locator(".short-balance").waitFor({state: "visible"});
       assert.equal(await longRow.locator(".row-pct").innerText(), "80% (≈40%)");
+      const checkEmphasis = async () => {
+        const styles = await longRow.locator(".reported:visible, .usable:visible").evaluateAll(nodes =>
+          nodes.map(node => {
+            const style = getComputedStyle(node);
+            return [style.color, style.fontSize];
+          }));
+        const original = await page.locator(".row-top:not(.with-usable) .row-pct").first().evaluate(node =>
+          [getComputedStyle(node).color, getComputedStyle(node).fontSize]);
+        assert.deepEqual(styles[0], original);
+        assert.notEqual(styles[1][0], original[0]);
+        assert.ok(parseFloat(styles[1][1]) < parseFloat(original[1]));
+      };
+      await checkEmphasis();
       assert.ok(await longRow.evaluate(row => row.offsetHeight <= 21 && row.scrollWidth <= row.clientWidth));
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-compact.png"), fullPage: true});
       await page.setViewportSize({width: 1280, height: 900});
       await longRow.locator(".full-balance").waitFor({state: "visible"});
+      await checkEmphasis();
       assert.equal(await longRow.locator(".row-pct").innerText(),
         locale === "ko-KR" ? "80% 남음 (실사용 ≈40%)" : "80% left (≈40% usable)");
       await preliminary.locator(".pool-hit").first().click();

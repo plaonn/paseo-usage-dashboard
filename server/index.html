@@ -128,7 +128,7 @@
   .bar i.danger { background: var(--danger); }
   .with-usable .row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .with-usable .row-pct { flex: none; }
-  .reported { color: var(--dim); font-size: 12px; }
+  .usable { color: var(--dim); font-size: 12px; }
   .short-balance, .compact .full-balance { display: none; }
   .compact .short-balance { display: inline; }
   .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
@@ -1090,7 +1090,7 @@ function render(doc) {
         const full = el("span", "full-balance");
         full.append(el("span", "reported", reported), el("span", "usable", " (" + T.usable(r1(limit.usable), false) + ")"));
         const short = el("span", "short-balance");
-        short.append(el("span", "reported", Math.round(rem) + "%"), el("span", "", " (≈" + r1(limit.usable) + "%)"));
+        short.append(el("span", "reported", Math.round(rem) + "%"), el("span", "usable", " (≈" + r1(limit.usable) + "%)"));
         pct.append(full, short);
       }
       top.append(pct);
