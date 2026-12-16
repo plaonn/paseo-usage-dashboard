@@ -155,14 +155,14 @@
   .meter { position: relative; display: block; }
   .meter.has-ruler { padding-bottom: 6px; }
   .meter .bar { position: relative; z-index: 1; }
-  .bar.has-active-slot > i:first-child { opacity: 0.58; }
+  .bar.has-active-slot > i:first-child { opacity: 0.72; }
   .bar i.notch { position: absolute; top: 0; height: 2px; width: 2px; margin-left: -1px;
     border-radius: 0; background: var(--card); opacity: 0.85; pointer-events: none; z-index: 2; }
   .bar i.notch.prelim { opacity: 0.55; }
   .bar i.slot-rem { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
-    background: #82d192; opacity: 1; pointer-events: none; z-index: 1; }
-  .bar i.slot-rem.warning { background: #d9ac76; }
-  .bar i.slot-rem.danger { background: #eb968d; }
+    background: #8ee09e; opacity: 1; pointer-events: none; z-index: 1; }
+  .bar i.slot-rem.warning { background: #e3b77e; }
+  .bar i.slot-rem.danger { background: #f29d94; }
   .cut { position: absolute; top: 6px; height: 4px; width: 2px; margin-left: -1px;
     background: var(--dim); opacity: 0.85; pointer-events: none; z-index: 2; }
   .cut.prelim { opacity: 0.55; }
@@ -179,9 +179,9 @@
   .slot-pace { position: absolute; top: -2px; height: 10px; width: 2px; margin-left: -1px;
     background: var(--fg); opacity: 0.92; border-radius: 1px; pointer-events: none; z-index: 3; }
   .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
-    background: var(--ok); opacity: 0.32; z-index: 1; }
-  .bar i.stripe.warning { background: var(--warning); }
-  .bar i.stripe.danger { background: var(--danger); }
+    background: #4f5563; opacity: 1; z-index: 1; }
+  .bar i.stripe.warning { background: #595552; }
+  .bar i.stripe.danger { background: #5c5052; }
   .row.has-pool-popup { position: relative; }
   .pool-hit { cursor: pointer; border-radius: 4px; }
   .pool-hit:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
