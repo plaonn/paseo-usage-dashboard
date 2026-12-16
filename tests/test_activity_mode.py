@@ -752,6 +752,7 @@ const docs = {
   stale: {generatedAt: _iso(_now), activity: meta(_now - 200000), accounts: [acct]},
   future: {generatedAt: _iso(_now), activity: meta(_now + 600000),
           accounts: [{...acct, successfulAt: _iso(_now + 600000)}]},
+  staleSnapshot: {generatedAt: _iso(_now - 3600000), activity: meta(), accounts: [{...acct, successfulAt: _iso(_now - 3600000)}]},
   oldObs: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, successfulAt: _iso(_now - 1300000)}]},
   twelveMinObs: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, successfulAt: _iso(_now - 720000)}]},
   unavailable: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, status: "error"}]},
@@ -941,10 +942,15 @@ class ActivityRenderTests(unittest.TestCase):
             with self.subTest(case):
                 self.assertEqual(out[case]["toggles"], [])
                 self.assertEqual(out[case]["shapes"], [])
-        self.assertEqual(out["oldObs"]["toggles"], [])
-        # Old usage still has a good clock; usage-derived overlays remain hidden.
-        self.assertEqual(len(out["oldObs"]["shapes"]), 1)
-        self.assertTrue(out["oldObs"]["shapes"][0].startswith("pace@"))
+        self.assertEqual(out["staleSnapshot"]["toggles"], [])
+        old = out["oldObs"]
+        self.assertIn("1 full 5h ≈ 10pp weekly", old["opened"][0])
+        self.assertIn("Observed", old["opened"][0])
+        self.assertNotIn("this 5h", old["opened"][0])
+        self.assertNotIn("elapsed", old["opened"][0])
+        self.assertTrue(any(x.startswith("cut@") for x in old["shapes"]))
+        self.assertTrue(any(x.startswith("pace@") for x in old["shapes"]))
+        self.assertFalse(any(x.startswith(("slot", "stripe")) for x in old["shapes"]))
         # 5h reset already passed on a stale card: no fake new window, no footprint; ruler still shown
         reset = out["fiveReset"]["opened"][0]
         self.assertNotIn("elapsed", reset)

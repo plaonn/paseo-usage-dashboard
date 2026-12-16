@@ -422,7 +422,7 @@ function isFresh(iso, nowMs, maxAgeMs) {
 function activityState(doc, nowMs) {
   const act = doc && doc.activity;
   if (!act || typeof act !== "object") return { present: false, ok: false, nowMs };
-  return { present: true, ok: isFresh(act.sampledAt, nowMs, RUNNING_FRESH_MS), nowMs };
+  return { present: true, recentSnapshot: isFresh(doc.generatedAt, nowMs, OBS_FRESH_MS), ok: isFresh(act.sampledAt, nowMs, RUNNING_FRESH_MS), nowMs };
 }
 
 function fmtRunning(a, st, tr) {
@@ -552,6 +552,15 @@ function validRuler(a, w, nowMs, allowWeak = false) {
   return r;
 }
 
+// A recently collected historical ratio survives provider inactivity.
+// Only a fresh provider observation may describe the active 5h slot.
+function weeklyEstimate(a, w, st, allowWeak = false) {
+  if (!st.present || a.status !== "available") return null;
+  if (!liveCard(a, st) && !(st.recentSnapshot &&
+      isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity))) return null;
+  return validRuler(a, w, st.nowMs, allowWeak);
+}
+
 function isPreliminary(r) {
   return Boolean(r && r.confidence === "preliminary");
 }
@@ -581,11 +590,11 @@ function fmtSlotsLeft(rem, r) {
 }
 
 function fmtRowSlots(a, w, rem, st, tr) {
-  if (!liveCard(a, st) || !num(rem)) return null;
-  const r = validRuler(a, w, st.nowMs);
+  if (!num(rem)) return null;
+  const r = weeklyEstimate(a, w, st);
   if (!r || !(r.slotPct > 0)) return null;
   const total = 100 / r.slotPct;
-  const slot = currentSlot(a, r, 100 - rem, st.nowMs);
+  const slot = liveCard(a, st) && currentSlot(a, r, 100 - rem, st.nowMs);
   const afterActive = Boolean(slot && slot.tight);
   const remAfter = afterActive
     ? Math.max(0, Math.min(rem, (100 - slot.opened) - r.slotPct))
@@ -639,7 +648,8 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
   // A clock marker needs a verified, unexpired window, not a fresh usage reading.
   const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
   const e = st.present && a.status === "available" && dated ? fiveHourElapsed(w, st.nowMs) : null;
-  if (!usageFresh && e == null) return bar;
+  const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
+  if (!usageFresh && e == null && !r) return bar;
   const meter = el("div", "meter");
   meter.append(bar);
   const used = num(remaining) ? 100 - remaining : null;
@@ -648,10 +658,9 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
     mark.setAttribute("aria-hidden", "true");
     meter.append(mark);
   }
-  const r = usageFresh && num(remaining) ? validRuler(a, w, st.nowMs) : null;
   if (r) {
     const prelim = isPreliminary(r);
-    const slot = currentSlot(a, r, used, st.nowMs);
+    const slot = usageFresh && currentSlot(a, r, used, st.nowMs);
     const drawSlot = slot && slot.tight;
     const anchor = drawSlot ? 100 - slot.opened : remaining;
     let hasRulerMarks = false;
@@ -706,10 +715,12 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
 
 // Build per-pool disclosure content (duration comparison, weekly bounds/opening, freshness).
 function poolDetail(a, pool, st, tr) {
-  if (!liveCard(a, st)) return null;
+  const fresh = liveCard(a, st);
+  const estimate = pool.week && weeklyEstimate(a, pool.week, st, true);
+  if (!fresh && !estimate) return null;
   const lines = [];
   let prelim = false;
-  if (pool.five) {
+  if (fresh && pool.five) {
     const e = fiveHourElapsed(pool.five, st.nowMs);
     const fUsed = usedPercent(pool.five);
     if (e != null) lines.push(tr.elapsed(Math.round(e * 100), fUsed == null ? null : Math.round(fUsed)));
@@ -718,13 +729,13 @@ function poolDetail(a, pool, st, tr) {
     const wRem = pool.week.remainingPct ?? (pool.week.usedPct == null ? null : 100 - pool.week.usedPct);
     const rem = wRem == null ? null : clamp(wRem);
     const wUsed = rem == null ? null : 100 - rem;
-    const r = rem != null ? validRuler(a, pool.week, st.nowMs, true) : null;
+    const r = rem != null ? estimate : null;
     if (r) {
       prelim = isPreliminary(r);
       const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
       lines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
       if (r.status === "weak") lines.push(tr.weakRulerNote);
-      const slot = r.status === "weak" ? null : currentSlot(a, r, wUsed, st.nowMs);
+      const slot = !fresh || r.status === "weak" ? null : currentSlot(a, r, wUsed, st.nowMs);
       if (slot) {
         const parts = [tr.slotNow(r1(slot.actual), r1(r.slotPct))];
         const oFmt = slot.basis === "measured" ? tr.openedMeasured : tr.openedDerived;

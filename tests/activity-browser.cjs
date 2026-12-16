@@ -125,7 +125,10 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       await page.click("#modeActivity");
       assert.equal(await agyCard.locator('[data-window-id="gemini-5h"] .pace').count(), 1);
       assert.equal(await agyCard.locator('[data-window-id="3p-5h"] .pace').count(), 0);
-      assert.equal(await agyCard.locator(".cut, .slot, .slot-pace").count(), 0);
+      const gemWeek = agyCard.locator('[data-window-id="gemini-weekly"]');
+      assert.ok(await gemWeek.locator(".cut").count() > 0);
+      assert.equal(await gemWeek.locator(".row-slots").count(), 1);
+      assert.equal(await agyCard.locator(".slot, .slot-pace").count(), 0);
       assert.equal(await page.locator(".pace").count(), 1); // no expired, missing or not-yet-started clocks
       await page.close();
     }
