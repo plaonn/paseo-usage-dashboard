@@ -130,6 +130,30 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.equal(await gemWeek.locator(".row-slots").count(), 1);
       assert.equal(await agyCard.locator(".slot, .slot-pace").count(), 0);
       assert.equal(await page.locator(".pace").count(), 1); // no expired, missing or not-yet-started clocks
+      // Same idle reading, with and without a clock. Keep counts inclusive.
+      expired.windows[0] = { ...expired.windows[0], usedPct: 0, remainingPct: 100, resetsAt: null };
+      delete expired.activity.ruler.slot;
+      stale.windows[1] = { ...stale.windows[1], usedPct: 0, remainingPct: 100 };
+      delete stale.activity.rulers[0].slot;
+      await page.reload();
+      await page.waitForSelector(".bar");
+      await page.click("#modeActivity");
+      const claude = page.locator(".card").first();
+      assert.equal(await claude.locator(".slot-preview").getAttribute("data-w"), "10");
+      assert.equal(await claude.locator(".slot-pace, .slot, .stripe").count(), 0);
+      assert.match(await claude.locator(".row-slots").innerText(), /^7\/10/);
+      assert.equal(await gemWeek.locator(".slot-rem").getAttribute("data-w"), "20");
+      assert.equal(await gemWeek.locator(".slot-pace").count(), 1);
+      assert.equal(await gemWeek.locator(".stripe, .slot-preview").count(), 0);
+      assert.match(await gemWeek.locator(".row-slots").innerText(), /^4\.2\/5/);
+      if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-idle.png"), fullPage: true});
+      stale.windows[1].resetsAt = iso(Date.now() - 1000);
+      expired.windows[1] = { ...expired.windows[1], usedPct: 96, remainingPct: 4 };
+      await page.reload();
+      await page.waitForSelector(".bar");
+      await page.click("#modeActivity");
+      assert.equal(await gemWeek.locator(".slot, .slot-preview, .slot-pace").count(), 0);
+      assert.equal(await claude.locator(".slot-preview").getAttribute("data-w"), "4");
       await page.close();
     }
     console.log("browser checks ok");
