@@ -126,12 +126,6 @@
   .bar i { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
   .bar i.warning { background: var(--warning); }
   .bar i.danger { background: var(--danger); }
-  .bar.limited { display: flex; }
-  .bar.limited i { border-radius: 0; }
-  .bar.limited i.weekly-blocked {
-    opacity: .65;
-    background: repeating-linear-gradient(115deg, currentColor 0 1px, transparent 1px 4px);
-  }
   .usable { text-align: right; font-size: 12px; font-weight: 500; margin-bottom: 6px; }
   .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
   .kv {
@@ -319,7 +313,7 @@ const T = IS_KO ? {
   daysAgo: d => d + "일 전",
   pctLeft: p => p + "% 남음",
   usable: (p, early) => (early ? "주간 리셋 전까지 " : "") + "실사용 ≈" + p + "%",
-  blocked: "빗금은 주간 한도로 제한되는 5시간 잔량입니다.",
+  blocked: "왼쪽의 어두운 부분은 주간 한도로 제한되는 5시간 잔량입니다.",
   balLeft: v => v + " 남음",
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
   resetSoon: "곧 재설정",
@@ -382,7 +376,7 @@ const T = IS_KO ? {
   daysAgo: d => d + "d ago",
   pctLeft: p => p + "% left",
   usable: (p, early) => "≈" + p + "% usable" + (early ? " until weekly reset" : ""),
-  blocked: "Hatching shows 5h capacity limited by the weekly quota.",
+  blocked: "The dimmed portion on the left shows 5h capacity limited by the weekly quota.",
   balLeft: v => v + " left",
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
   resetSoon: "Resetting soon",
@@ -1089,13 +1083,15 @@ function render(doc) {
       if (rem != null) {
         tone = resolveTone(w, forecastAt, now, pace);
         const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
-        fill.style.width = (limit ? limit.usable : rem) + "%";
+        fill.style.width = rem + "%";
         bar.append(fill);
         if (limit) {
-          bar.className = "bar limited";
-          const blocked = el("i", "weekly-blocked");
-          blocked.style.width = (rem - limit.usable) + "%";
-          bar.append(blocked);
+          // The right edge retreats as usage grows, just like the weekly slot.
+          bar.className = "bar limited has-active-slot";
+          if (limit.usable > 0) {
+            const active = el("i", "slot-rem " + fill.className);
+            bar.append(pos(active, rem - limit.usable, limit.usable));
+          }
         }
       }
 

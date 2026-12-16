@@ -238,8 +238,21 @@ async function checkPixelRows(browser, density) {
         await page.waitForSelector(".bar");
       };
       await refresh();
-      assert.equal(await page.locator(".weekly-blocked").count(), 3);
-      assert.deepEqual(await claude.locator(".limited i").evaluateAll(els => els.map(e => e.style.width)), ["40%", "30%"]);
+      assert.equal(await page.locator(".limited").count(), 3);
+      const checkBalance = async (remaining, usable) => {
+        const segments = await claude.locator(".limited").evaluate(bar => {
+          const track = bar.getBoundingClientRect();
+          return [...bar.children].map(el => {
+            const rect = el.getBoundingClientRect();
+            const pct = x => Math.round(100 * (x - track.left) / track.width);
+            return [pct(rect.left), pct(rect.right), Number(getComputedStyle(el).opacity)];
+          });
+        });
+        const expected = [[0, remaining, 0.72]];
+        if (usable) expected.push([remaining - usable, remaining, 1]);
+        assert.deepEqual(segments, expected);
+      };
+      await checkBalance(70, 40);
       assert.match(await claude.locator(".usable").innerText(), /주간 리셋 전까지|until weekly reset/);
       assert.match(await agyCard.locator('[data-window-id="gemini-5h"] .usable').innerText(), /≈20%/);
       const preliminary = page.locator(".card").nth(1);
@@ -251,18 +264,23 @@ async function checkPixelRows(browser, density) {
       assert.match(await preliminary.locator(".act-detail:visible").innerText(), /25.3–80%/);
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-desktop.png"), fullPage: true});
       await page.click("#modePaseo");
-      assert.equal(await page.locator(".usable, .weekly-blocked").count(), 0);
+      assert.equal(await page.locator(".usable, .limited").count(), 0);
       await page.click("#modeActivity");
+      // Spending 10pp of 5h costs 1pp weekly. The left boundary stays put.
+      Object.assign(first.windows[0], {usedPct: 40, remainingPct: 60});
+      Object.assign(first.windows[1], {usedPct: 97, remainingPct: 3});
+      await refresh();
+      await checkBalance(60, 30);
       first.successfulAt = iso(Date.now() - H);
       second.activity.ruler.fiveHourId = "wrong";
       agy.windows[0].resetsAt = iso(Date.now() - H);
       await refresh();
-      assert.equal(await page.locator(".weekly-blocked").count(), 0);
+      assert.equal(await page.locator(".limited").count(), 0);
       first.successfulAt = iso(Date.now());
       first.windows[1].remainingPct = 0;
       first.windows[1].usedPct = 100;
       await refresh();
-      assert.deepEqual(await claude.locator(".limited i").evaluateAll(els => els.map(e => e.style.width)), ["0%", "70%"]);
+      await checkBalance(60, 0);
       await page.close();
     }
     for (const d of [1, 1.25, 1.5, 2]) await checkPixelRows(browser, d);
