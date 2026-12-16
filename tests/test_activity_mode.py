@@ -289,6 +289,57 @@ class ActivityCollectorTests(unittest.TestCase):
         rulers = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}
         self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
 
+    def test_antigravity_weekly_downward_correction_preserves_ruler_and_widens_bounds(self):
+        gem_fr, gem_wr = T0 + 4 * 3600, T0 + 5 * 86400
+        tp_wr = T0 + 6 * 86400
+        # Observed AGY Gemini sequence: weekly dropped -0.597pp (> DROP_TOLERANCE_PP) while 5h rose.
+        samples = [
+            (34.63415503501892, 17.58483052253723),
+            (53.99138033390045, 22.674137353897095),
+            (54.74175214767456, 22.07689881324768),
+        ]
+        acc = None
+        for i, (f, w) in enumerate(samples):
+            t = T0 + i * 900
+            raw = raw_antigravity(t, gem_5h=f, gem_wk=w, gem_fr=gem_fr, gem_wr=gem_wr,
+                                  tp_5h=0, tp_wk=79.78, tp_fr=None, tp_wr=tp_wr)
+            _, acc = self.run_at([raw], t + 5)
+        rulers = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}
+        gem = rulers["gemini-weekly"]
+        self.assertEqual(gem["status"], "ok")
+        self.assertGreater(gem["slotLow"], 0)
+        # Widened bounds keep the true ~25% ratio inside [slotLow, slotHigh].
+        self.assertLess(gem["slotLow"], 25.0)
+        self.assertGreater(gem["slotHigh"], 25.0)
+        self.assertIn("slot", gem)
+        state = json.loads(read(self.cfg["activityStateFile"]))
+        seg = [v["segs"][-1] for k, v in state["pairs"].items() if "gemini-5h" in k][0]
+        self.assertFalse(seg.get("bad"))
+        self.assertAlmostEqual(seg["b"][2], 22.07689881324768, places=6)
+        self.assertAlmostEqual(seg["wd"], 22.674137353897095 - 22.07689881324768, places=6)
+        # A subsequent clean 25%/slot segment in the same week remains consistent, not rejected.
+        t2 = T0 + 6 * 3600
+        gem_fr2 = t2 + 5 * 3600
+        for i, (f, w) in enumerate([(0.0, 22.07689881324768), (40.0, 32.07689881324768)]):
+            raw = raw_antigravity(t2 + i * 600, gem_5h=f, gem_wk=w, gem_fr=gem_fr2, gem_wr=gem_wr,
+                                  tp_5h=0, tp_wk=79.78, tp_fr=None, tp_wr=tp_wr)
+            _, acc = self.run_at([raw], t2 + i * 600 + 5)
+        gem2 = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}["gemini-weekly"]
+        self.assertEqual(gem2["status"], "ok")
+        self.assertAlmostEqual(gem2["slotPct"], 24.1, delta=1.5)
+
+    def test_weekly_drop_below_segment_start_is_bad_and_huge_drop_degrades_to_weak(self):
+        # Weekly drop below segment start (a.w - tol) is a genuine reset/anomaly -> bad.
+        self.feed([(0, 20), (30, 25)], src="codex")
+        r = self.feed([(35, 18)], start=T0 + 1800, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400, src="codex")
+        self.assertEqual(r["status"], "insufficient")
+        state = json.loads(read(self.cfg["activityStateFile"]))
+        self.assertTrue(list(state["pairs"].values())[0]["segs"][-1].get("bad"))
+        # Huge weekly drop staying above segment start widens qw >= dw -> degrades to weak (no ticks).
+        r_weak = self.feed([(0, 20), (50, 40), (60, 25)], src="grok")
+        self.assertEqual(r_weak["status"], "weak")
+        self.assertNotIn("slot", r_weak)
+
     def test_reset_inside_identity_and_changed_reset_start_new_segments(self):
         self.feed([(0, 20), (30, 23), (60, 26)])
         # usage drop under the same reset identity: anomaly, segment discarded

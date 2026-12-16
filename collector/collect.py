@@ -357,15 +357,28 @@ def record_pairs(state, refs, sanitized, now):
                 continue
             tol_f = max(2 * quantum(fu), DROP_TOLERANCE_PP)
             tol_w = max(2 * quantum(wu), DROP_TOLERANCE_PP)
-            if fu < last[1] - tol_f or wu < last[2] - tol_w:
-                seg["bad"] = True       # usage went down inside one identity: reset or anomaly
+            peak_w = seg.get("wh", last[2])
+            if fu < last[1] - tol_f or wu < seg["a"][2] - tol_w:
+                seg["bad"] = True       # 5h reset or weekly drop below segment start: anomaly
             elif fu >= 100 or wu >= 100:
                 seg["closed"] = True    # saturated: keep the last unsaturated endpoint
             elif fu >= last[1] and wu >= last[2]:
                 seg["b"] = [obs, fu, wu]
+                if "wh" in seg and wu > seg["wh"]:
+                    seg["wh"] = wu
+            elif wu < last[2]:
+                # Weekly usage corrected downward while 5h did not reset and weekly stayed
+                # at/above segment start: track the latest reading and widen weekly uncertainty
+                # by the observed peak-to-trough drop instead of poisoning the whole segment.
+                new_peak = max(peak_w, last[2])
+                seg["wh"] = new_peak
+                seg["wd"] = max(seg.get("wd", 0.0), new_peak - wu)
+                seg["b"] = [obs, max(last[1], fu), wu]
             elif fu > last[1] or wu > last[2]:
-                # Sub-tolerance float jitter on one axis while the other advances: keep high-water mark.
+                # Sub-tolerance float jitter on 5h while weekly advances: keep high-water mark.
                 seg["b"] = [obs, max(last[1], fu), max(last[2], wu)]
+                if "wh" in seg and wu > seg["wh"]:
+                    seg["wh"] = wu
     for key in list(pairs):
         segs = [s for s in pairs[key].get("segs", []) if now - s["b"][0] <= PAIR_KEEP_SEC]
         if len(segs) > MAX_SEGMENTS:
@@ -400,7 +413,7 @@ def _chain_probe_parts(segs, plan):
             continue
         a, b = s["a"], s["b"]
         df, dw = b[1] - a[1], b[2] - a[2]
-        qf, qw = quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])
+        qf, qw = quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2]) + s.get("wd", 0.0)
         informative = df > qf and dw >= -qw and (df >= MIN_SEGMENT_DF or dw > 0)
         if not informative:
             if df == 0 and dw == 0:
@@ -424,7 +437,8 @@ def _chain_probe_parts(segs, plan):
             s = chain[0]
             a, b = s["a"], s["b"]
             parts.append((b[1] - a[1], b[2] - a[2],
-                          quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])))
+                          quantum(a[1]) + quantum(b[1]),
+                          quantum(a[2]) + quantum(b[2]) + s.get("wd", 0.0)))
         else:
             first, last = chain[0], chain[-1]
             # First segment contributes its observed (b.f - a.f); subsequent chained windows
@@ -435,7 +449,7 @@ def _chain_probe_parts(segs, plan):
                 df += s["b"][1]
                 qf += quantum(s["b"][1])
             dw = last["b"][2] - first["a"][2]
-            qw = quantum(first["a"][2]) + quantum(last["b"][2])
+            qw = quantum(first["a"][2]) + quantum(last["b"][2]) + max(s.get("wd", 0.0) for s in chain)
             if df > qf and dw >= -qw:
                 parts.append((df, dw, qf, qw))
     return parts, raw_checks
@@ -496,7 +510,7 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     seg = segs[-1] if segs else None
     if seg is not None and not seg.get("bad") and same_identity(seg, plan, fr, wr):
         _, af, aw = seg["a"]
-        qf, qw = quantum(af), quantum(aw)
+        qf, qw = quantum(af), quantum(aw) + seg.get("wd", 0.0)
         opened = max(0.0, aw - k * af)
         o_lo = max(0.0, aw - qw - hi * (af + qf))
         o_hi = min(wu + quantum(wu), aw + qw - lo * max(0.0, af - qf))
