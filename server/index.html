@@ -668,13 +668,13 @@ function accountPools(a, windows) {
 }
 
 // Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
-function activityMeter(bar, a, w, remaining, st, tone = "") {
+function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
   const usageFresh = liveCard(a, st);
   // A clock marker needs a verified, unexpired window, not a fresh usage reading.
   const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
   const e = st.present && a.status === "available" && dated ? fiveHourElapsed(w, st.nowMs) : null;
   const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
-  if (!usageFresh && e == null && !r) return bar;
+  if (!usageFresh && e == null && !r && !limit) return bar;
   const meter = el("div", "meter");
   meter.append(bar);
   const used = num(remaining) ? 100 - remaining : null;
@@ -774,7 +774,8 @@ function poolDetail(a, pool, st, tr) {
     const r = rem != null ? estimate : null;
     if (r) {
       prelim = isPreliminary(r);
-      if (fresh && num(wRem) && wRem === rem) {
+      // The balance uses the same snapshot as the weekly ruler, even while idle.
+      if (num(wRem) && wRem === rem) {
         limit = weeklyLimit(a, pool.five, pool.week, rem, r, st, tr);
         if (limit) lines.push(limit.label + limit.range + " · " + tr.blocked);
       }
@@ -1100,7 +1101,7 @@ function render(doc) {
         }
       }
 
-      content.append(activityOn ? activityMeter(bar, a, w, rem, actSt, tone) : bar);
+      content.append(activityOn ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
       if (anchored) {

@@ -295,7 +295,6 @@ async function checkPixelRows(browser, density) {
       await page.click("#modePaseo");
       assert.equal(await page.locator(".usable, .limited").count(), 0);
       await page.click("#modeActivity");
-      agy.activity.rulers.pop();
       // Spending 10pp of 5h costs 1pp weekly. The left boundary stays put.
       Object.assign(first.windows[0], {usedPct: 40, remainingPct: 60});
       Object.assign(first.windows[1], {usedPct: 97, remainingPct: 3});
@@ -304,6 +303,27 @@ async function checkPixelRows(browser, density) {
       first.successfulAt = iso(Date.now() - H);
       second.activity.ruler.fiveHourId = "wrong";
       agy.windows[0].resetsAt = iso(Date.now() - H);
+      // A recent snapshot can carry an older provider reading for an idle AGY pool.
+      agy.successfulAt = iso(Date.now() - H);
+      Object.assign(agy.windows[3], {usedPct: 0, remainingPct: 100, resetsAt: null});
+      Object.assign(agy.windows[2], {usedPct: 79.8, remainingPct: 20.2});
+      Object.assign(agy.activity.rulers[1], {confidence: "precise", slotPct: 50, slotLow: 50, slotHigh: 50});
+      await page.setViewportSize({width: 320, height: 900});
+      await refresh();
+      await checkBalance(60, 30);
+      assert.equal(await page.locator(".limited").count(), 2);
+      assert.equal(await longRow.locator(".row-pct").innerText(),
+        locale === "ko-KR" ? "100% 남음 (≈40.4%)" : "100% left (≈40.4%)");
+      const idleRow = agyCard.locator('[data-window-id="3p-5h"]');
+      assert.equal(await idleRow.locator(".pace").count(), 0);
+      assert.ok(await idleRow.locator(".limited").evaluate(bar => {
+        const track = bar.getBoundingClientRect();
+        const fill = bar.querySelector(".slot-rem").getBoundingClientRect();
+        return Math.abs(fill.width - track.width * .404) < 1 && Math.abs(fill.right - track.right) < 1 &&
+          fill.height === track.height && fill.top === track.top;
+      }));
+      if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-idle-limit.png"), fullPage: true});
+      data.generatedAt = iso(Date.now() - H);
       await refresh();
       assert.equal(await page.locator(".limited").count(), 0);
       first.successfulAt = iso(Date.now());
