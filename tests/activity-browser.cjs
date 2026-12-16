@@ -221,6 +221,48 @@ async function checkPixelRows(browser, density) {
       assert.equal(await gemWeek.locator(".slot-pace").count(), 0);
       assert.equal(await gemWeek.locator(".slot").count(), 1);
       assert.equal(await claude.locator(".slot").getAttribute("data-w"), "4");
+      assert.equal(await claude.locator(".usable").innerText(), locale === "ko-KR" ? "실사용 ≈40%" : "≈40% usable");
+
+      // Same weekly balance, different rates. Only Gemini is constrained on AGY.
+      Object.assign(data, doc(Date.now()));
+      const [first, second, agy] = data.accounts;
+      for (const account of data.accounts) {
+        for (const w of account.windows) {
+          if (w.durationSeconds === 604800) Object.assign(w, {usedPct: 96, remainingPct: 4});
+        }
+        for (const r of account.activity.rulers || [account.activity.ruler]) delete r.slot;
+      }
+      first.windows[1].resetsAt = iso(Date.now() + H);
+      const refresh = async () => {
+        await page.reload();
+        await page.waitForSelector(".bar");
+      };
+      await refresh();
+      assert.equal(await page.locator(".weekly-blocked").count(), 3);
+      assert.deepEqual(await claude.locator(".limited i").evaluateAll(els => els.map(e => e.style.width)), ["40%", "30%"]);
+      assert.match(await claude.locator(".usable").innerText(), /주간 리셋 전까지|until weekly reset/);
+      assert.match(await agyCard.locator('[data-window-id="gemini-5h"] .usable').innerText(), /≈20%/);
+      const preliminary = page.locator(".card").nth(1);
+      assert.match(await preliminary.locator(".act-detail").first().textContent(), /25.3–80%/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-limited.png"), fullPage: true});
+      await page.setViewportSize({width: 1280, height: 900});
+      await preliminary.locator(".pool-hit").first().click();
+      assert.match(await preliminary.locator(".act-detail:visible").innerText(), /25.3–80%/);
+      if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-desktop.png"), fullPage: true});
+      await page.click("#modePaseo");
+      assert.equal(await page.locator(".usable, .weekly-blocked").count(), 0);
+      await page.click("#modeActivity");
+      first.successfulAt = iso(Date.now() - H);
+      second.activity.ruler.fiveHourId = "wrong";
+      agy.windows[0].resetsAt = iso(Date.now() - H);
+      await refresh();
+      assert.equal(await page.locator(".weekly-blocked").count(), 0);
+      first.successfulAt = iso(Date.now());
+      first.windows[1].remainingPct = 0;
+      first.windows[1].usedPct = 100;
+      await refresh();
+      assert.deepEqual(await claude.locator(".limited i").evaluateAll(els => els.map(e => e.style.width)), ["0%", "70%"]);
       await page.close();
     }
     for (const d of [1, 1.25, 1.5, 2]) await checkPixelRows(browser, d);

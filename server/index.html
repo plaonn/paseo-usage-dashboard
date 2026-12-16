@@ -126,6 +126,13 @@
   .bar i { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
   .bar i.warning { background: var(--warning); }
   .bar i.danger { background: var(--danger); }
+  .bar.limited { display: flex; }
+  .bar.limited i { border-radius: 0; }
+  .bar.limited i.weekly-blocked {
+    opacity: .65;
+    background: repeating-linear-gradient(115deg, currentColor 0 1px, transparent 1px 4px);
+  }
+  .usable { text-align: right; font-size: 12px; font-weight: 500; margin-bottom: 6px; }
   .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
   .kv {
     display: flex;
@@ -311,6 +318,8 @@ const T = IS_KO ? {
   hrsAgo: h => h + "시간 전",
   daysAgo: d => d + "일 전",
   pctLeft: p => p + "% 남음",
+  usable: (p, early) => (early ? "주간 리셋 전까지 " : "") + "실사용 ≈" + p + "%",
+  blocked: "빗금은 주간 한도로 제한되는 5시간 잔량입니다.",
   balLeft: v => v + " 남음",
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
   resetSoon: "곧 재설정",
@@ -372,6 +381,8 @@ const T = IS_KO ? {
   hrsAgo: h => h + "h ago",
   daysAgo: d => d + "d ago",
   pctLeft: p => p + "% left",
+  usable: (p, early) => "≈" + p + "% usable" + (early ? " until weekly reset" : ""),
+  blocked: "Hatching shows 5h capacity limited by the weekly quota.",
   balLeft: v => v + " left",
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
   resetSoon: "Resetting soon",
@@ -730,6 +741,23 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
   return meter;
 }
 
+// Both balances already include current use. Do not subtract the active slot again.
+function weeklyLimit(a, five, week, rem, r, st, tr) {
+  if (!five || five.durationSeconds !== FIVE_HOUR_S || r.status !== "ok" ||
+      r.fiveHourId !== five.id || a.windows.filter(w => w && w.id === five.id).length !== 1) return null;
+  const left = five.remainingPct ?? (num(five.usedPct) ? 100 - five.usedPct : null);
+  if (!num(left) || left <= 0 || left > 100 || !num(rem)) return null;
+  const idle = left === 100 && !five.resetsAt;
+  if (!idle && fiveHourElapsed(five, st.nowMs) == null) return null;
+  const usable = 100 * rem / r.slotPct;
+  if (usable >= left) return null;
+  const end = idle ? st.nowMs + FIVE_HOUR_S * 1000 : Date.parse(five.resetsAt);
+  const early = Date.parse(week.resetsAt) < end;
+  const bound = rate => r1(Math.min(left, 100 * rem / rate));
+  const range = isPreliminary(r) && rem > 0 ? " (" + bound(r.slotHigh) + "–" + bound(r.slotLow) + "%)" : "";
+  return { usable, label: tr.usable(r1(usable), early), range };
+}
+
 // Build per-pool disclosure content (duration comparison, weekly bounds/opening, freshness).
 function poolDetail(a, pool, st, tr) {
   const fresh = liveCard(a, st);
@@ -737,6 +765,7 @@ function poolDetail(a, pool, st, tr) {
   if (!fresh && !estimate) return null;
   const lines = [];
   let prelim = false;
+  let limit = null;
   if (fresh && pool.five) {
     const e = fiveHourElapsed(pool.five, st.nowMs);
     const fUsed = usedPercent(pool.five);
@@ -749,6 +778,10 @@ function poolDetail(a, pool, st, tr) {
     const r = rem != null ? estimate : null;
     if (r) {
       prelim = isPreliminary(r);
+      if (fresh && num(wRem) && wRem === rem) {
+        limit = weeklyLimit(a, pool.five, pool.week, rem, r, st, tr);
+        if (limit) lines.push(limit.label + limit.range + " · " + tr.blocked);
+      }
       const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
       lines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
       if (r.status === "weak") lines.push(tr.weakRulerNote);
@@ -773,7 +806,7 @@ function poolDetail(a, pool, st, tr) {
   const obsIso = a.observedAt || a.successfulAt;
   const obsTs = Date.parse(obsIso || "");
   if (Number.isFinite(obsTs)) lines.push(tr.observedAgo(ago(Math.max(0, st.nowMs - obsTs), tr)));
-  return { lines, prelim };
+  return { lines, prelim, limit };
 }
 
 function syncModeButtons() {
@@ -1044,8 +1077,11 @@ function render(doc) {
       const pct = el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem)));
 
       const anchored = activityOn ? poolByAnchor.get(w) : null;
+      const limit = anchored && anchored.pool.five === w && anchored.detail.limit;
       const content = anchored ? el("div", "pool-hit") : row;
       top.append(pct);
+      content.append(top);
+      if (limit) content.append(el("div", "usable", limit.label));
 
       const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
@@ -1053,11 +1089,17 @@ function render(doc) {
       if (rem != null) {
         tone = resolveTone(w, forecastAt, now, pace);
         const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
-        fill.style.width = rem + "%";
+        fill.style.width = (limit ? limit.usable : rem) + "%";
         bar.append(fill);
+        if (limit) {
+          bar.className = "bar limited";
+          const blocked = el("i", "weekly-blocked");
+          blocked.style.width = (rem - limit.usable) + "%";
+          bar.append(blocked);
+        }
       }
 
-      content.append(top, activityOn ? activityMeter(bar, a, w, rem, actSt, tone) : bar);
+      content.append(activityOn ? activityMeter(bar, a, w, rem, actSt, tone) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
       if (anchored) {
@@ -1067,7 +1109,8 @@ function render(doc) {
         content.setAttribute("role", "button");
         content.tabIndex = 0;
         content.setAttribute("aria-controls", detailId);
-        content.setAttribute("aria-label", T.detailToggleLabel(w.label || pool.label, detail.prelim));
+        content.setAttribute("aria-label", T.detailToggleLabel(w.label || pool.label, detail.prelim) +
+          (limit ? ", " + limit.label : ""));
         const popup = el("div", "act-detail");
         popup.id = detailId;
         for (const line of detail.lines) popup.append(el("div", "act-detail-line", line));
