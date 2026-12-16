@@ -221,7 +221,8 @@ async function checkPixelRows(browser, density) {
       assert.equal(await gemWeek.locator(".slot-pace").count(), 0);
       assert.equal(await gemWeek.locator(".slot").count(), 1);
       assert.equal(await claude.locator(".slot").getAttribute("data-w"), "4");
-      assert.equal(await claude.locator(".usable").innerText(), locale === "ko-KR" ? "실사용 ≈40%" : "≈40% usable");
+      assert.equal(await claude.locator(".with-usable .row-pct").innerText(),
+        locale === "ko-KR" ? "100% 남음 (실사용 ≈40%)" : "100% left (≈40% usable)");
 
       // Same weekly balance, different rates. Only Gemini is constrained on AGY.
       Object.assign(data, doc(Date.now()));
@@ -253,19 +254,35 @@ async function checkPixelRows(browser, density) {
         assert.deepEqual(segments, expected);
       };
       await checkBalance(70, 40);
-      assert.match(await claude.locator(".usable").innerText(), /주간 리셋 전까지|until weekly reset/);
+      const early = /주간 리셋 전까지|until weekly reset/;
+      assert.doesNotMatch(await claude.locator(".row-top").first().innerText(), early);
+      await claude.locator(".pool-hit").first().click();
+      assert.match(await claude.locator(".act-detail:visible").innerText(), early);
+      await claude.locator(".pool-hit").first().click();
       assert.match(await agyCard.locator('[data-window-id="gemini-5h"] .usable').innerText(), /≈20%/);
       const preliminary = page.locator(".card").nth(1);
       assert.match(await preliminary.locator(".act-detail").first().textContent(), /25.3–80%/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-limited.png"), fullPage: true});
+      const longRow = agyCard.locator('[data-window-id="3p-5h"] .with-usable');
+      agy.activity.rulers[1] = {...second.activity.ruler, fiveHourId: "3p-5h", weeklyId: "3p-weekly"};
+      Object.assign(agy.windows[3], {usedPct: 20, remainingPct: 80, resetsAt: iso(Date.now() + H)});
+      await refresh();
+      await longRow.locator(".short-balance").waitFor({state: "visible"});
+      assert.equal(await longRow.locator(".row-pct").innerText(), "80% (≈40%)");
+      assert.ok(await longRow.evaluate(row => row.offsetHeight <= 21 && row.scrollWidth <= row.clientWidth));
+      if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-compact.png"), fullPage: true});
       await page.setViewportSize({width: 1280, height: 900});
+      await longRow.locator(".full-balance").waitFor({state: "visible"});
+      assert.equal(await longRow.locator(".row-pct").innerText(),
+        locale === "ko-KR" ? "80% 남음 (실사용 ≈40%)" : "80% left (≈40% usable)");
       await preliminary.locator(".pool-hit").first().click();
       assert.match(await preliminary.locator(".act-detail:visible").innerText(), /25.3–80%/);
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-desktop.png"), fullPage: true});
       await page.click("#modePaseo");
       assert.equal(await page.locator(".usable, .limited").count(), 0);
       await page.click("#modeActivity");
+      agy.activity.rulers.pop();
       // Spending 10pp of 5h costs 1pp weekly. The left boundary stays put.
       Object.assign(first.windows[0], {usedPct: 40, remainingPct: 60});
       Object.assign(first.windows[1], {usedPct: 97, remainingPct: 3});

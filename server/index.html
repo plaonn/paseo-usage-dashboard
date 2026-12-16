@@ -126,7 +126,11 @@
   .bar i { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
   .bar i.warning { background: var(--warning); }
   .bar i.danger { background: var(--danger); }
-  .usable { text-align: right; font-size: 12px; font-weight: 500; margin-bottom: 6px; }
+  .with-usable .row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .with-usable .row-pct { flex: none; }
+  .reported { color: var(--dim); font-size: 12px; }
+  .short-balance, .compact .full-balance { display: none; }
+  .compact .short-balance { display: inline; }
   .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
   .kv {
     display: flex;
@@ -449,6 +453,14 @@ const pos = (node, left, width) => {
 
 function snapMeters() {
   if (typeof document === "undefined" || !document.querySelectorAll) return;
+  // Measure the full wording again after resizing, before snapping the bars.
+  const rows = Array.from(document.querySelectorAll(".with-usable"));
+  for (const row of rows) row.classList.remove("compact");
+  const crowded = rows.filter(row => {
+    const label = row.querySelector(".row-label");
+    return label.scrollWidth > label.clientWidth;
+  });
+  for (const row of crowded) row.classList.add("compact");
   const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
   const tickDev = Math.max(1, Math.round(1.5 * dpr));
   const halfDev = Math.floor(tickDev / 2);
@@ -1068,14 +1080,21 @@ function render(doc) {
         left.append(rs);
       }
       top.append(left);
-      const pct = el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem)));
-
       const anchored = activityOn ? poolByAnchor.get(w) : null;
       const limit = anchored && anchored.pool.five === w && anchored.detail.limit;
       const content = anchored ? el("div", "pool-hit") : row;
+      const reported = rem == null ? "—" : T.pctLeft(Math.round(rem));
+      const pct = el("span", "row-pct", limit ? null : reported);
+      if (limit) {
+        top.classList.add("with-usable");
+        const full = el("span", "full-balance");
+        full.append(el("span", "reported", reported), el("span", "usable", " (" + T.usable(r1(limit.usable), false) + ")"));
+        const short = el("span", "short-balance");
+        short.append(el("span", "reported", Math.round(rem) + "%"), el("span", "", " (≈" + r1(limit.usable) + "%)"));
+        pct.append(full, short);
+      }
       top.append(pct);
       content.append(top);
-      if (limit) content.append(el("div", "usable", limit.label));
 
       const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
@@ -1106,7 +1125,7 @@ function render(doc) {
         content.tabIndex = 0;
         content.setAttribute("aria-controls", detailId);
         content.setAttribute("aria-label", T.detailToggleLabel(w.label || pool.label, detail.prelim) +
-          (limit ? ", " + limit.label : ""));
+          (limit ? ", " + reported + ", " + limit.label : ""));
         const popup = el("div", "act-detail");
         popup.id = detailId;
         for (const line of detail.lines) popup.append(el("div", "act-detail-line", line));
