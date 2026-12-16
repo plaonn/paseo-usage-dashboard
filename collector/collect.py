@@ -47,6 +47,7 @@ MIN_SEGMENT_DF = 10               # 5h pp a segment must move to contribute
 MIN_TOTAL_DF = 50                 # total measured 5h pp before any ratio is shown
 MAX_REL_SPREAD = 0.25             # (high - low) / ratio after rounding bounds
 MAX_OPEN_SPREAD = 0.5             # opening point bounds must be within half a slot
+DROP_TOLERANCE_PP = 0.5           # tolerate sub-0.5pp float jitter/drift without poisoning a segment
 
 def find_paseo(cfg):
     if cfg.get("paseoBin"):
@@ -309,6 +310,11 @@ def same_identity(seg, plan, fr, wr):
             and abs(seg["wr"] - wr) <= RESET_TOLERANCE_SEC)
 
 
+def is_idle_segment(seg):
+    return (not seg.get("bad") and not seg.get("closed")
+            and seg["a"][1] == 0 and seg["b"][1] == 0 and seg["a"][2] == seg["b"][2])
+
+
 def record_pairs(state, refs, sanitized, now):
     """Extend the current (plan, 5h reset, weekly reset) segment of each verified pair."""
     state.pop("pools", None)          # v1 per-window 15-minute series are no longer used
@@ -334,20 +340,40 @@ def record_pairs(state, refs, sanitized, now):
             seg = segs[-1] if segs else None
             plan = acct.get("plan")
             if seg is None or not same_identity(seg, plan, fr, wr):
+                # Idle 5h=0% windows slide resetsAt forward every poll; update the idle anchor
+                # in place instead of spamming empty segments that evict real history.
+                if (seg is not None and is_idle_segment(seg) and seg.get("p") == plan
+                        and abs(seg["wr"] - wr) <= RESET_TOLERANCE_SEC
+                        and fu == 0 and wu == seg["b"][2]):
+                    seg["fr"] = fr
+                    if obs > seg["b"][0]:
+                        seg["b"] = [obs, fu, wu]
+                    continue
                 if fu < 100 and wu < 100:
                     segs.append({"p": plan, "fr": fr, "wr": wr, "a": [obs, fu, wu], "b": [obs, fu, wu]})
                 continue
             last = seg["b"]
             if seg.get("bad") or seg.get("closed") or obs <= last[0]:
                 continue
-            if fu < last[1] - 2 * quantum(fu) or wu < last[2] - 2 * quantum(wu):
+            tol_f = max(2 * quantum(fu), DROP_TOLERANCE_PP)
+            tol_w = max(2 * quantum(wu), DROP_TOLERANCE_PP)
+            if fu < last[1] - tol_f or wu < last[2] - tol_w:
                 seg["bad"] = True       # usage went down inside one identity: reset or anomaly
             elif fu >= 100 or wu >= 100:
                 seg["closed"] = True    # saturated: keep the last unsaturated endpoint
-            else:
+            elif fu >= last[1] and wu >= last[2]:
                 seg["b"] = [obs, fu, wu]
+            elif fu > last[1] or wu > last[2]:
+                # Sub-tolerance float jitter on one axis while the other advances: keep high-water mark.
+                seg["b"] = [obs, max(last[1], fu), max(last[2], wu)]
     for key in list(pairs):
-        segs = [s for s in pairs[key].get("segs", []) if now - s["b"][0] <= PAIR_KEEP_SEC][-MAX_SEGMENTS:]
+        segs = [s for s in pairs[key].get("segs", []) if now - s["b"][0] <= PAIR_KEEP_SEC]
+        if len(segs) > MAX_SEGMENTS:
+            # Drop older idle zero-movement placeholders before evicting informative segments.
+            last_seg = segs[-1]
+            kept = [s for s in segs[:-1] if not is_idle_segment(s)]
+            kept.append(last_seg)
+            segs = kept[-MAX_SEGMENTS:]
         if segs:
             pairs[key]["segs"] = segs
         else:
@@ -358,6 +384,63 @@ def segment_interval(df, dw, qf, qw):
     return max(0.0, dw - qw) / (df + qf), min(1.0, (dw + qw) / (df - qf))
 
 
+def _chain_probe_parts(segs, plan):
+    """Group consecutive same-week segments with continuous weekly readings into probes.
+
+    When weekly usage did not jump between two consecutive non-bad segments of the same
+    (plan, wr), intermediate weekly rounding errors telescope so the probe's weekly
+    uncertainty stays quantum(first.a.w) + quantum(last.b.w) instead of growing linearly
+    with segment count. Returns (probe_parts, single_seg_intervals).
+    """
+    chains = []
+    raw_checks = []
+    for s in segs:
+        if s.get("bad") or s.get("p") != plan:
+            chains.append(None)  # break continuity across bad or plan-changed segments
+            continue
+        a, b = s["a"], s["b"]
+        df, dw = b[1] - a[1], b[2] - a[2]
+        qf, qw = quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])
+        informative = df > qf and dw >= -qw and (df >= MIN_SEGMENT_DF or dw > 0)
+        if not informative:
+            if df == 0 and dw == 0:
+                continue  # idle anchor does not break continuity
+            chains.append(None)
+            continue
+        raw_checks.append((df, dw, qf, qw))
+        if (chains and chains[-1] is not None
+                and not chains[-1][-1].get("closed")
+                and abs(chains[-1][-1]["wr"] - s["wr"]) <= RESET_TOLERANCE_SEC
+                and abs(a[2] - chains[-1][-1]["b"][2]) <= 1e-6):
+            chains[-1].append(s)
+        else:
+            chains.append([s])
+
+    parts = []
+    for chain in chains:
+        if not chain:
+            continue
+        if len(chain) == 1:
+            s = chain[0]
+            a, b = s["a"], s["b"]
+            parts.append((b[1] - a[1], b[2] - a[2],
+                          quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])))
+        else:
+            first, last = chain[0], chain[-1]
+            # First segment contributes its observed (b.f - a.f); subsequent chained windows
+            # opened from 0% inside the same continuous weekly span, so include a.f -> b.f.
+            df = first["b"][1] - first["a"][1]
+            qf = quantum(first["a"][1]) + quantum(first["b"][1])
+            for s in chain[1:]:
+                df += s["b"][1]
+                qf += quantum(s["b"][1])
+            dw = last["b"][2] - first["a"][2]
+            qw = quantum(first["a"][2]) + quantum(last["b"][2])
+            if df > qf and dw >= -qw:
+                parts.append((df, dw, qf, qw))
+    return parts, raw_checks
+
+
 def estimate_ratio(segs, plan):
     """Weekly pp per 5h pp with rounding bounds and confidence, or (None, reason).
 
@@ -366,15 +449,7 @@ def estimate_ratio(segs, plan):
     Switches to precise only when
     the stricter movement and relative-spread gates are met.
     """
-    parts = []
-    for s in segs:
-        if s.get("bad") or s.get("p") != plan:
-            continue
-        a, b = s["a"], s["b"]
-        df, dw = b[1] - a[1], b[2] - a[2]
-        qf, qw = quantum(a[1]) + quantum(b[1]), quantum(a[2]) + quantum(b[2])
-        if df > qf and dw >= -qw and (df >= MIN_SEGMENT_DF or dw > 0):
-            parts.append((df, dw, qf, qw))
+    parts, raw_checks = _chain_probe_parts(segs, plan)
     if not parts:
         return None, "insufficient"
     DF, DW, QF, QW = (sum(p[i] for p in parts) for i in range(4))
@@ -386,7 +461,7 @@ def estimate_ratio(segs, plan):
     lo, hi = segment_interval(DF, DW, QF, QW)
     if not (0 <= lo <= k <= hi <= 1.0):
         return None, "insufficient"
-    for p in parts:
+    for p in raw_checks:
         plo, phi = segment_interval(*p)
         if phi < lo or plo > hi:
             return None, "inconsistent"

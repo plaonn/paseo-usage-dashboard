@@ -54,7 +54,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       await page.goto("https://dashboard.test/");
       await page.waitForSelector(".bar");
       // native view: untouched (zero activity elements), AGY order normalized
-      for (const sel of [".meter", ".cut", ".pace", ".slot", ".stripe", ".act-toggle", ".act-detail", ".act-chip"]) {
+      for (const sel of [".meter", ".cut", ".pace", ".slot", ".slot-pace", ".stripe", ".act-toggle", ".act-detail", ".act-chip"]) {
         assert.equal(await page.locator(sel).count(), 0, sel);
       }
       const agyCard = page.locator(".card").nth(2);
@@ -66,6 +66,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.deepEqual(await agyCard.locator(".row").evaluateAll(els => els.map(e => e.getAttribute("data-window-id"))), AGY_ORDER);
       assert.equal(await page.locator(".pace").count(), 3);          // claude, codex, gemini-5h (3p-5h has no reset)
       assert.equal(await page.locator(".slot").count(), 3);          // claude, codex (prelim), antigravity gemini-weekly
+      assert.equal(await page.locator(".slot-pace").count(), 3);     // projected 5h pace inside each active weekly slot
       assert.equal(await page.locator(".slot.prelim").count(), 1);
       assert.equal(await page.locator(".cut.prelim").count(), 9);
       assert.equal(await page.locator(".act-toggle").count(), 0);
@@ -73,7 +74,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.equal(await page.locator(".act-detail:visible").count(), 0);  // default closed
       // overlays stay inside the bar's box; nothing overflows the narrow viewport while closed
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      const boxes = await page.evaluate(() => [...document.querySelectorAll(".slot, .pace")].map(e => {
+      const boxes = await page.evaluate(() => [...document.querySelectorAll(".slot, .pace, .slot-pace")].map(e => {
         const r = e.getBoundingClientRect(), m = e.parentElement.getBoundingClientRect();
         return [r.left >= m.left - 1.5, r.right <= m.right + 1.5];
       }));
@@ -122,7 +123,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       await page.click("#modeActivity");
       assert.equal(await agyCard.locator('[data-window-id="gemini-5h"] .pace').count(), 1);
       assert.equal(await agyCard.locator('[data-window-id="3p-5h"] .pace').count(), 0);
-      assert.equal(await agyCard.locator(".cut, .slot").count(), 0);
+      assert.equal(await agyCard.locator(".cut, .slot, .slot-pace").count(), 0);
       assert.equal(await page.locator(".pace").count(), 1); // no expired, missing or not-yet-started clocks
       await page.close();
     }

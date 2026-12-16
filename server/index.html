@@ -151,16 +151,23 @@
   }
   .act-chip.na { color: var(--dim); }
   .meter { position: relative; display: block; }
+  .meter.has-ruler { padding-bottom: 6px; }
   .meter .bar { position: relative; }
-  .bar i.cut { position: absolute; border-radius: 0; top: 0; bottom: 0; height: auto; width: 2px; margin-left: -1px; background: var(--card); }
-  .bar i.cut.prelim { background: repeating-linear-gradient(to bottom, var(--card) 0 2px, transparent 2px 4px); opacity: 0.75; }
+  .cut { position: absolute; bottom: 0; height: 4px; width: 1px; margin-left: -0.5px;
+    background: #5a5f6b; opacity: 0.85; pointer-events: none; }
+  .cut.prelim { height: 3px; background: #5a5f6b; opacity: 0.55; }
   .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px;
-    background: var(--fg); border-radius: 1px; }
-  .slot { position: absolute; top: -3px; bottom: -3px; border: 1px solid var(--fg);
-    border-radius: 3px; opacity: 0.8; }
-  .slot.prelim { border-style: dashed; opacity: 0.65; }
+    background: var(--fg); border-radius: 1px; pointer-events: none; }
+  .slot { position: absolute; bottom: 1px; height: 2px; border-radius: 999px;
+    background: #9aa2b1; opacity: 0.9; pointer-events: none; }
+  .slot.prelim { background: repeating-linear-gradient(to right, #9aa2b1 0 3px, transparent 3px 6px);
+    opacity: 0.75; }
+  .slot-pace { position: absolute; top: -2px; height: 10px; width: 1.5px; margin-left: -0.75px;
+    background: var(--fg); opacity: 0.9; border-radius: 1px; pointer-events: none; }
   .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
-    background: repeating-linear-gradient(115deg, #b7becb 0 2px, #555e70 2px 4px); }
+    background: var(--ok); opacity: 0.28; }
+  .bar i.stripe.warning { background: var(--warning); }
+  .bar i.stripe.danger { background: var(--danger); }
   .row.has-pool-popup { position: relative; }
   .pool-hit { cursor: pointer; border-radius: 4px; }
   .pool-hit:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
@@ -184,9 +191,10 @@
   .act-detail[hidden] { display: none; }
   .act-detail-line + .act-detail-line { margin-top: 3px; }
   @media (forced-colors: active) {
-    .bar i.stripe { forced-color-adjust: none; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
-    .pace { background: CanvasText; }
-    .slot { border-color: CanvasText; }
+    .bar i.stripe { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
+    .cut { background: CanvasText; }
+    .pace, .slot-pace { background: CanvasText; }
+    .slot { background: CanvasText; }
     .act-detail { border-color: CanvasText; }
   }
   @media (max-width: 420px) {
@@ -228,7 +236,7 @@ const STALE_MIN = 20;
 const ORDER_KEY = "paseo-usage-order";
 const MODE_KEY = "paseo-usage-mode";
 const RUNNING_FRESH_MS = 180000;   // BG count: ~60s collector; stale after ~2-3 missed polls
-const OBS_FRESH_MS = 600000;       // activity overlays need a recent observation (5-min provider cache)
+const OBS_FRESH_MS = 1200000;      // activity overlays need a recent observation (aligned with 20m stale threshold)
 const FIVE_HOUR_S = 18000;
 const WEEK_S = 604800;
 const MIN_CUT_PCT = 2;             // denser ruler cuts would be unreadable
@@ -550,7 +558,7 @@ function accountPools(a, windows) {
 }
 
 // Activity-only bar overlays (marks only; details live inside the per-pool disclosure).
-function activityMeter(bar, a, w, remaining, st) {
+function activityMeter(bar, a, w, remaining, st, tone = "") {
   const usageFresh = liveCard(a, st);
   // A clock marker needs a verified, unexpired window, not a fresh usage reading.
   const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
@@ -570,22 +578,39 @@ function activityMeter(bar, a, w, remaining, st) {
     const slot = currentSlot(a, r, used, st.nowMs);
     const drawSlot = slot && slot.tight;
     const anchor = drawSlot ? 100 - slot.opened : remaining;
+    let hasRulerMarks = false;
     if (r.slotPct >= MIN_CUT_PCT) {
       const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
       for (let n = n0; n <= n1; n++) {
         const x = anchor + n * r.slotPct;
         if (x > 0.5 && x < 99.5 && (drawSlot || n !== 0)) {
-          bar.append(pos(el("i", prelim ? "cut prelim" : "cut"), x));
+          const tick = pos(el("span", prelim ? "cut prelim" : "cut"), x);
+          tick.setAttribute("aria-hidden", "true");
+          meter.append(tick);
+          hasRulerMarks = true;
         }
       }
     }
     if (drawSlot) {
       const right = 100 - slot.opened;
-      bar.append(pos(el("i", "stripe"), right - slot.actual, slot.actual));
-      const box = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
-      box.setAttribute("aria-hidden", "true");
-      meter.append(box);
+      const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
+      bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
+      const rail = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
+      rail.setAttribute("aria-hidden", "true");
+      meter.append(rail);
+      hasRulerMarks = true;
+      const fiveWin = (a.windows || []).find(x => x && x.id === r.fiveHourId);
+      const slotE = fiveWin ? fiveHourElapsed(fiveWin, st.nowMs) : null;
+      if (slotE != null) {
+        const paceX = right - slotE * r.slotPct;
+        if (paceX >= 0 && paceX <= 100) {
+          const sp = pos(el("span", "slot-pace"), paceX);
+          sp.setAttribute("aria-hidden", "true");
+          meter.append(sp);
+        }
+      }
     }
+    if (hasRulerMarks) meter.className = "meter has-ruler";
   }
   return meter;
 }
@@ -897,14 +922,15 @@ function render(doc) {
 
       const bar = el("div", "bar");
       const pace = usagePace(w, forecastAt, now);
+      let tone = "";
       if (rem != null) {
-        const tone = resolveTone(w, forecastAt, now, pace);
+        tone = resolveTone(w, forecastAt, now, pace);
         const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
         fill.style.width = rem + "%";
         bar.append(fill);
       }
 
-      content.append(top, activityOn ? activityMeter(bar, a, w, rem, actSt) : bar);
+      content.append(top, activityOn ? activityMeter(bar, a, w, rem, actSt, tone) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
       if (subText) content.append(el("div", "sub", subText));
       if (anchored) {

@@ -241,6 +241,54 @@ class ActivityCollectorTests(unittest.TestCase):
         self.assertEqual(r["confidence"], "preliminary")
         self.assertGreater(r["slotLow"], 0)
 
+    def test_continuous_weekly_probe_chains_light_segments_and_guards_gaps(self):
+        # Two light 1pp-weekly turns in the same week (actual Claude pattern) telescope QW to 1.0
+        wr = T0 + 6 * 86400
+        r1 = self.feed([(23, 2), (25, 3)], start=T0, fr=T0 + 4 * 3600, wr=wr, src="claude", plan="Pro")
+        self.assertEqual(r1["status"], "weak")
+        t2 = T0 + 18 * 3600
+        r2 = self.feed([(3, 3), (14, 4)], start=t2, fr=t2 + 5 * 3600, wr=wr, src="claude", plan="Pro")
+        self.assertEqual(r2["status"], "ok")
+        self.assertEqual(r2["confidence"], "preliminary")
+        self.assertGreater(r2["slotLow"], 0)
+        self.assertAlmostEqual(r2["slotPct"], 12.5, delta=0.1)  # DW=2 / DF=(2 + 14)
+        # If an unobserved weekly jump occurred between segments (w=4 -> w=7), continuity breaks
+        t3 = T0 + 30 * 3600
+        r3 = self.feed([(0, 7), (10, 8)], start=t3, fr=t3 + 5 * 3600, wr=wr, src="claude", plan="Pro")
+        # Probe 1 (DF=16, DW=2, QW=1) + isolated seg 3 (DF=10, DW=1, QW=1) -> DW=3, QW=2 -> lo > 0
+        self.assertEqual(r3["status"], "ok")
+
+    def test_antigravity_float_jitter_tolerated_and_idle_slides_do_not_evict(self):
+        gem_fr, gem_wr = T0 + 4 * 3600, T0 + 5 * 86400
+        tp_wr = T0 + 6 * 86400
+        # Real AGY-like float32 jitter (-0.00001pp on weekly while 5h advances) must not poison segment
+        samples = [
+            (1.0066688, 9.3801260),
+            (6.0066640, 10.3801250),
+            (6.0066630, 10.3801150),  # tiny float jitter dip
+            (15.870869, 12.6440108),
+        ]
+        acc = None
+        for i, (f, w) in enumerate(samples):
+            t = T0 + i * 600
+            raw = raw_antigravity(t, gem_5h=f, gem_wk=w, gem_fr=gem_fr, gem_wr=gem_wr,
+                                  tp_5h=0, tp_wk=29.78, tp_fr=None, tp_wr=tp_wr)
+            _, acc = self.run_at([raw], t + 5)
+        rulers = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}
+        self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
+        self.assertGreater(rulers["gemini-weekly"]["slotLow"], 0)
+        # Sliding resetsAt while 5h=0% idle must update one idle anchor, never evict the real segment
+        for i in range(collect.MAX_SEGMENTS + 15):
+            t = T0 + 5 * 3600 + i * 300
+            raw = raw_antigravity(t, gem_5h=0, gem_wk=12.6440108, gem_fr=t + 5 * 3600, gem_wr=gem_wr,
+                                  tp_5h=0, tp_wk=29.78, tp_fr=None, tp_wr=tp_wr)
+            _, acc = self.run_at([raw], t + 5)
+        state = json.loads(read(self.cfg["activityStateFile"]))
+        gem_segs = [v["segs"] for k, v in state["pairs"].items() if "gemini-5h" in k][0]
+        self.assertEqual(len(gem_segs), 2)  # 1 real segment + 1 coalesced idle anchor
+        rulers = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}
+        self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
+
     def test_reset_inside_identity_and_changed_reset_start_new_segments(self):
         self.feed([(0, 20), (30, 23), (60, 26)])
         # usage drop under the same reset identity: anomaly, segment discarded
@@ -597,7 +645,8 @@ const docs = {
   stale: {generatedAt: _iso(_now), activity: meta(_now - 200000), accounts: [acct]},
   future: {generatedAt: _iso(_now), activity: meta(_now + 600000),
           accounts: [{...acct, successfulAt: _iso(_now + 600000)}]},
-  oldObs: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, successfulAt: _iso(_now - 700000)}]},
+  oldObs: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, successfulAt: _iso(_now - 1300000)}]},
+  twelveMinObs: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, successfulAt: _iso(_now - 720000)}]},
   unavailable: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, status: "error"}]},
   fiveReset: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, windows: [five(30, -60000), weekly(30)]}]},
   noSlot: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
@@ -619,7 +668,7 @@ const docs = {
 const flatVisible = n => n.hidden ? "" : [n.textContent ?? "", ...(n.children || []).map(flatVisible)].join("|");
 const flatAll = n => [n.textContent ?? "", ...(n.children || []).map(flatAll)].join("|");
 const nodes = (n, acc = []) => { acc.push(n); (n.children || []).forEach(c => nodes(c, acc)); return acc; };
-const shapes = () => nodes(elements.get("app")).filter(n => /\\b(cut|pace|slot|stripe)\\b/.test(n.className))
+const shapes = () => nodes(elements.get("app")).filter(n => /\\b(cut|pace|slot|slot-pace|stripe)\\b/.test(n.className))
   .map(n => n.className + "@" + n.style.left + (n.style.width ? "+" + n.style.width : ""));
 const rowIds = card => nodes(card).filter(n => n.attrs && n.attrs["data-window-id"]).map(n => n.attrs["data-window-id"]);
 const rowPairs = card => nodes(card).filter(n => n.attrs && n.attrs["data-window-id"]).map(n => {
@@ -725,6 +774,14 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertAlmostEqual(paces[0], 60, places=2)            # 100 - 40% elapsed on the remaining bar
         self.assertIn("stripe@70%+3%", shapes)                    # actual: weekly used 27 -> 30
         self.assertIn("slot@63%+10%", shapes)                     # potential full slot from opening 27
+        # Projected 5h uniform-pace tick inside Claude's weekly slot: right(73) - 0.4 * 10 = 69%
+        slot_paces = [float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("slot-pace@")]
+        self.assertAlmostEqual(slot_paces[0], 69, places=2)
+        # Antigravity gemini-weekly: right(88) - 0.8 * 20 = 72%
+        self.assertAlmostEqual(slot_paces[1], 72, places=2)
+        # 12-minute-old observation stays fresh under 20m OBS_FRESH_MS
+        self.assertTrue(any(s.startswith("slot@") for s in out["twelveMinObs"]["shapes"]))
+        self.assertTrue(any(s.startswith("slot-pace@") for s in out["twelveMinObs"]["shapes"]))
         # claude cuts (10) + antigravity gemini-weekly cuts (5 at 8, 28, 48, 68, 88)
         cuts = sorted(float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("cut@"))
         self.assertEqual(cuts, [3, 8, 13, 23, 28, 33, 43, 48, 53, 63, 68, 73, 83, 88, 93])
