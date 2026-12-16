@@ -153,25 +153,25 @@
   }
   .act-chip.na { color: var(--dim); }
   .meter { position: relative; display: block; }
-  .meter.has-ruler { padding-bottom: 7px; }
+  .meter.has-ruler { padding-bottom: 6px; }
   .meter .bar { position: relative; z-index: 1; }
-  .bar i.notch { position: absolute; bottom: 0; height: 2px; width: 1px; margin-left: -0.5px;
+  .bar i.notch { position: absolute; top: 0; height: 2px; width: 2px; margin-left: -1px;
     border-radius: 0; background: var(--card); opacity: 0.85; pointer-events: none; }
   .bar i.notch.prelim { opacity: 0.55; }
-  .cut { position: absolute; bottom: 0; height: 5px; width: 1.5px; margin-left: -0.75px;
+  .cut { position: absolute; top: 6px; height: 4px; width: 2px; margin-left: -1px;
     background: var(--dim); opacity: 0.85; pointer-events: none; z-index: 2; }
-  .cut.prelim { height: 4px; opacity: 0.55; }
+  .cut.prelim { opacity: 0.55; }
   .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px;
     background: var(--fg); border-radius: 1px; pointer-events: none; z-index: 3; }
   .slot-halo { position: absolute; top: -3px; height: 12px; border-radius: 4px;
     background: rgba(255, 255, 255, 0.08); pointer-events: none; z-index: 0; }
   .slot-halo.prelim { background: rgba(255, 255, 255, 0.05); }
-  .slot { position: absolute; bottom: 0; height: 4px;
-    border-left: 1.5px solid #a6aebd; border-right: 1.5px solid #a6aebd; border-bottom: 1.5px solid #a6aebd;
+  .slot { position: absolute; top: 6px; height: 4px;
+    border-left: 1px solid #a6aebd; border-right: 1px solid #a6aebd; border-bottom: 1px solid #a6aebd;
     border-bottom-left-radius: 2px; border-bottom-right-radius: 2px;
     opacity: 0.9; pointer-events: none; z-index: 2; }
-  .slot.prelim { opacity: 0.45; }
-  .slot-pace { position: absolute; top: -2px; height: 10px; width: 1.5px; margin-left: -0.75px;
+  .slot.prelim { opacity: 0.55; }
+  .slot-pace { position: absolute; top: -2px; height: 10px; width: 2px; margin-left: -1px;
     background: var(--fg); opacity: 0.92; border-radius: 1px; pointer-events: none; z-index: 3; }
   .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
     background: var(--ok); opacity: 0.42; }
