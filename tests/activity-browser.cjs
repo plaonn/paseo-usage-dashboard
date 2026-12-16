@@ -54,7 +54,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       await page.goto("https://dashboard.test/");
       await page.waitForSelector(".bar");
       // native view: untouched (zero activity elements), AGY order normalized
-      for (const sel of [".meter", ".cut", ".pace", ".slot", ".slot-pace", ".stripe", ".act-toggle", ".act-detail", ".act-chip"]) {
+      for (const sel of [".meter", ".cut", ".notch", ".pace", ".slot", ".slot-halo", ".slot-pace", ".stripe", ".row-slots", ".act-toggle", ".act-detail", ".act-chip"]) {
         assert.equal(await page.locator(sel).count(), 0, sel);
       }
       const agyCard = page.locator(".card").nth(2);
@@ -66,6 +66,8 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.deepEqual(await agyCard.locator(".row").evaluateAll(els => els.map(e => e.getAttribute("data-window-id"))), AGY_ORDER);
       assert.equal(await page.locator(".pace").count(), 3);          // claude, codex, gemini-5h (3p-5h has no reset)
       assert.equal(await page.locator(".slot").count(), 3);          // claude, codex (prelim), antigravity gemini-weekly
+      assert.equal(await page.locator(".slot-halo").count(), 3);
+      assert.equal(await page.locator(".row-slots").count(), 3);
       assert.equal(await page.locator(".slot-pace").count(), 3);     // projected 5h pace inside each active weekly slot
       assert.equal(await page.locator(".slot.prelim").count(), 1);
       assert.equal(await page.locator(".cut.prelim").count(), 9);

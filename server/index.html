@@ -116,7 +116,9 @@
     font-size: 13.5px;
     margin-bottom: 6px;
   }
+  .row-left { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; flex-wrap: wrap; }
   .row-label { font-weight: 500; min-width: 0; }
+  .row-slots { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .row-right { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
   .row-pct { font-variant-numeric: tabular-nums; font-weight: 500; white-space: nowrap; }
   span.bar { display: block; }
@@ -151,21 +153,28 @@
   }
   .act-chip.na { color: var(--dim); }
   .meter { position: relative; display: block; }
-  .meter.has-ruler { padding-bottom: 6px; }
-  .meter .bar { position: relative; }
-  .cut { position: absolute; bottom: 0; height: 4px; width: 1px; margin-left: -0.5px;
-    background: #5a5f6b; opacity: 0.85; pointer-events: none; }
-  .cut.prelim { height: 3px; background: #5a5f6b; opacity: 0.55; }
+  .meter.has-ruler { padding-bottom: 7px; }
+  .meter .bar { position: relative; z-index: 1; }
+  .bar i.notch { position: absolute; bottom: 0; height: 2px; width: 1px; margin-left: -0.5px;
+    border-radius: 0; background: var(--card); opacity: 0.85; pointer-events: none; }
+  .bar i.notch.prelim { opacity: 0.55; }
+  .cut { position: absolute; bottom: 0; height: 5px; width: 1.5px; margin-left: -0.75px;
+    background: var(--dim); opacity: 0.85; pointer-events: none; z-index: 2; }
+  .cut.prelim { height: 4px; opacity: 0.55; }
   .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px;
-    background: var(--fg); border-radius: 1px; pointer-events: none; }
-  .slot { position: absolute; bottom: 1px; height: 2px; border-radius: 999px;
-    background: #9aa2b1; opacity: 0.9; pointer-events: none; }
-  .slot.prelim { background: repeating-linear-gradient(to right, #9aa2b1 0 3px, transparent 3px 6px);
-    opacity: 0.75; }
+    background: var(--fg); border-radius: 1px; pointer-events: none; z-index: 3; }
+  .slot-halo { position: absolute; top: -3px; height: 12px; border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08); pointer-events: none; z-index: 0; }
+  .slot-halo.prelim { background: rgba(255, 255, 255, 0.05); }
+  .slot { position: absolute; bottom: 0; height: 4px;
+    border-left: 1.5px solid #a6aebd; border-right: 1.5px solid #a6aebd; border-bottom: 1.5px solid #a6aebd;
+    border-bottom-left-radius: 2px; border-bottom-right-radius: 2px;
+    opacity: 0.9; pointer-events: none; z-index: 2; }
+  .slot.prelim { opacity: 0.45; }
   .slot-pace { position: absolute; top: -2px; height: 10px; width: 1.5px; margin-left: -0.75px;
-    background: var(--fg); opacity: 0.9; border-radius: 1px; pointer-events: none; }
+    background: var(--fg); opacity: 0.92; border-radius: 1px; pointer-events: none; z-index: 3; }
   .bar i.stripe { position: absolute; top: 0; bottom: 0; height: auto; border-radius: 0;
-    background: var(--ok); opacity: 0.28; }
+    background: var(--ok); opacity: 0.42; }
   .bar i.stripe.warning { background: var(--warning); }
   .bar i.stripe.danger { background: var(--danger); }
   .row.has-pool-popup { position: relative; }
@@ -194,7 +203,8 @@
     .bar i.stripe { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
     .cut { background: CanvasText; }
     .pace, .slot-pace { background: CanvasText; }
-    .slot { background: CanvasText; }
+    .slot { border-color: CanvasText; }
+    .slot-halo { border: 1px solid CanvasText; background: none; }
     .act-detail { border-color: CanvasText; }
   }
   @media (max-width: 420px) {
@@ -278,6 +288,10 @@ const T = IS_KO ? {
   openedMeasured: (o, lo, hi) => "시작점 " + o + "% (" + lo + "–" + hi + "%)",
   openedDerived: (o, lo, hi) => "추정 시작점 ≈" + o + "% (" + lo + "–" + hi + "%)",
   slotsLeft: n => "5시간 " + n + "회분 남음",
+  rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + "회",
+  rowSlotsTip: (left, total, afterActive) => afterActive
+    ? "이번 5시간 소진 후 " + left + "회 남음 / 주간 총 " + total + "회분"
+    : left + "회 남음 / 주간 총 " + total + "회분",
   rulerStatus: s => ({
     insufficient: "주간 눈금: 관측 축적 중 (표시할 변화량 부족)",
     inconsistent: "주간 눈금: 구간 비율 불일치로 보류",
@@ -334,6 +348,10 @@ const T = IS_KO ? {
   openedMeasured: (o, lo, hi) => "opened " + o + "% (" + lo + "–" + hi + "%)",
   openedDerived: (o, lo, hi) => "estimated opening ~" + o + "% (" + lo + "–" + hi + "%)",
   slotsLeft: n => n + " full 5h left",
+  rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + " ×5h",
+  rowSlotsTip: (left, total, afterActive) => afterActive
+    ? left + " left after this 5h / " + total + " per week"
+    : left + " left / " + total + " per week",
   rulerStatus: s => ({
     insufficient: "Weekly ruler: gathering evidence",
     inconsistent: "Weekly ruler: withheld (inconsistent segments)",
@@ -520,6 +538,22 @@ function fmtSlotsLeft(rem, r) {
   return null;
 }
 
+function fmtRowSlots(a, w, rem, st, tr) {
+  if (!liveCard(a, st) || !num(rem)) return null;
+  const r = validRuler(a, w, st.nowMs);
+  if (!r || !(r.slotPct > 0)) return null;
+  const total = 100 / r.slotPct;
+  const slot = currentSlot(a, r, 100 - rem, st.nowMs);
+  const afterActive = Boolean(slot && slot.tight);
+  const remAfter = afterActive
+    ? Math.max(0, Math.min(rem, (100 - slot.opened) - r.slotPct))
+    : rem;
+  const left = remAfter / r.slotPct;
+  const prelim = isPreliminary(r);
+  const lStr = r1(left), tStr = r1(total);
+  return { text: tr.rowSlots(lStr, tStr, prelim), tip: tr.rowSlotsTip(lStr, tStr, afterActive) };
+}
+
 // Group windows into logical pools (one disclosure per pool) using verified IDs only.
 function accountPools(a, windows) {
   const pools = [];
@@ -584,6 +618,7 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
       for (let n = n0; n <= n1; n++) {
         const x = anchor + n * r.slotPct;
         if (x > 0.5 && x < 99.5 && (drawSlot || n !== 0)) {
+          bar.append(pos(el("i", prelim ? "notch prelim" : "notch"), x));
           const tick = pos(el("span", prelim ? "cut prelim" : "cut"), x);
           tick.setAttribute("aria-hidden", "true");
           meter.append(tick);
@@ -593,6 +628,9 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
     }
     if (drawSlot) {
       const right = 100 - slot.opened;
+      const halo = pos(el("span", prelim ? "slot-halo prelim" : "slot-halo"), right - r.slotPct, r.slotPct);
+      halo.setAttribute("aria-hidden", "true");
+      meter.append(halo);
       const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
       bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
       const rail = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
@@ -913,7 +951,15 @@ function render(doc) {
       const row = el("div", "row");
       if (w.id && row.setAttribute) row.setAttribute("data-window-id", w.id);
       const top = el("div", "row-top");
-      top.append(el("span", "row-label", w.label || w.id));
+      const left = el("span", "row-left");
+      left.append(el("span", "row-label", w.label || w.id));
+      const slotSummary = activityOn ? fmtRowSlots(a, w, rem, actSt, T) : null;
+      if (slotSummary) {
+        const rs = el("span", "row-slots", slotSummary.text);
+        rs.title = slotSummary.tip;
+        left.append(rs);
+      }
+      top.append(left);
       const pct = el("span", "row-pct", rem == null ? "—" : T.pctLeft(Math.round(rem)));
 
       const anchored = activityOn ? poolByAnchor.get(w) : null;

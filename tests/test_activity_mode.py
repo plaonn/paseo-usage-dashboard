@@ -731,7 +731,7 @@ class ActivityRenderTests(unittest.TestCase):
     def test_default_mode_is_original(self):
         out = self.run_js("en")
         joined = " ".join(out["fresh"]["closed"])
-        for word in ("BG", "pp", "elapsed", "full 5h"):
+        for word in ("BG", "pp", "elapsed", "full 5h", "×5h"):
             self.assertNotIn(word, joined)
         self.assertEqual(out["fresh"]["shapes"], [])
         self.assertEqual(out["fresh"]["toggles"], [])
@@ -755,6 +755,12 @@ class ActivityRenderTests(unittest.TestCase):
         closed_all = " ".join(out["fresh"]["closed"])
         self.assertIn("|BG 2|", out["fresh"]["closed"][0])
         self.assertIn("|BG 0|", out["fresh"]["closed"][1])
+        # Inline weekly 5h slot balance (after consuming current active 5h): Claude (73-10)/10 = 6.3 / 10
+        self.assertIn("|6.3/10 ×5h|", out["fresh"]["closed"][0])
+        # Preliminary Codex: (80-10)/10 = 7 / 10 with approx prefix
+        self.assertIn("|≈7/10 ×5h|", out["prelim"]["closed"][0])
+        # AGY Gemini: (88-20)/20 = 3.4 / 5
+        self.assertIn("|3.4/5 ×5h|", out["fresh"]["closed"][2])
         for hidden_text in ("elapsed", "full 5h", "pp weekly", "Observed"):
             self.assertNotIn(hidden_text, closed_all)
         # Both rows per pool can open details, with one popover visible at a time.
@@ -874,6 +880,8 @@ class ActivityRenderTests(unittest.TestCase):
     def test_activity_mode_ko(self):
         out = self.run_js("ko-KR", '"paseo-usage-mode": "activity"')
         self.assertIn("|BG 2개|", out["fresh"]["closed"][0])
+        self.assertIn("|6.3/10회|", out["fresh"]["closed"][0])
+        self.assertIn("|≈7/10회|", out["prelim"]["closed"][0])
         self.assertNotIn("경과", out["fresh"]["closed"][0])
         claude = out["fresh"]["opened"][0]
         self.assertIn("5시간 중 40% 경과 · 30% 사용", claude)
