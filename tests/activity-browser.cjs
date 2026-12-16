@@ -222,7 +222,7 @@ async function checkPixelRows(browser, density) {
       assert.equal(await gemWeek.locator(".slot").count(), 1);
       assert.equal(await claude.locator(".slot").getAttribute("data-w"), "4");
       assert.equal(await claude.locator(".with-usable .row-pct").innerText(),
-        locale === "ko-KR" ? "100% 남음 (실사용 ≈40%)" : "100% left (≈40% usable)");
+        locale === "ko-KR" ? "100% 남음 (≈40%)" : "100% left (≈40%)");
 
       // Same weekly balance, different rates. Only Gemini is constrained on AGY.
       Object.assign(data, doc(Date.now()));
@@ -268,9 +268,11 @@ async function checkPixelRows(browser, density) {
       agy.activity.rulers[1] = {...second.activity.ruler, fiveHourId: "3p-5h", weeklyId: "3p-weekly"};
       Object.assign(agy.windows[3], {usedPct: 20, remainingPct: 80, resetsAt: iso(Date.now() + H)});
       await refresh();
-      await longRow.locator(".short-balance").waitFor({state: "visible"});
-      assert.equal(await longRow.locator(".row-pct").innerText(), "80% (≈40%)");
       const checkEmphasis = async () => {
+        const left = locale === "ko-KR" ? "남음" : "left";
+        assert.deepEqual(await page.locator(".with-usable .row-pct").allInnerTexts(),
+          ["70% " + left + " (≈40%)", "80% " + left + " (≈40%)",
+           "80% " + left + " (≈20%)", "80% " + left + " (≈40%)"]);
         const styles = await longRow.locator(".reported:visible, .usable:visible").evaluateAll(nodes =>
           nodes.map(node => {
             const style = getComputedStyle(node);
@@ -286,10 +288,7 @@ async function checkPixelRows(browser, density) {
       assert.ok(await longRow.evaluate(row => row.offsetHeight <= 21 && row.scrollWidth <= row.clientWidth));
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-compact.png"), fullPage: true});
       await page.setViewportSize({width: 1280, height: 900});
-      await longRow.locator(".full-balance").waitFor({state: "visible"});
       await checkEmphasis();
-      assert.equal(await longRow.locator(".row-pct").innerText(),
-        locale === "ko-KR" ? "80% 남음 (실사용 ≈40%)" : "80% left (≈40% usable)");
       await preliminary.locator(".pool-hit").first().click();
       assert.match(await preliminary.locator(".act-detail:visible").innerText(), /25.3–80%/);
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-desktop.png"), fullPage: true});

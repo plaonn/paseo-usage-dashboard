@@ -129,8 +129,6 @@
   .with-usable .row-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .with-usable .row-pct { flex: none; }
   .usable { color: var(--dim); font-size: 12px; }
-  .short-balance, .compact .full-balance { display: none; }
-  .compact .short-balance { display: inline; }
   .sub { color: var(--dim); font-size: 12px; margin-top: 6px; }
   .kv {
     display: flex;
@@ -453,14 +451,6 @@ const pos = (node, left, width) => {
 
 function snapMeters() {
   if (typeof document === "undefined" || !document.querySelectorAll) return;
-  // Measure the full wording again after resizing, before snapping the bars.
-  const rows = Array.from(document.querySelectorAll(".with-usable"));
-  for (const row of rows) row.classList.remove("compact");
-  const crowded = rows.filter(row => {
-    const label = row.querySelector(".row-label");
-    return label.scrollWidth > label.clientWidth;
-  });
-  for (const row of crowded) row.classList.add("compact");
   const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
   const tickDev = Math.max(1, Math.round(1.5 * dpr));
   const halfDev = Math.floor(tickDev / 2);
@@ -1087,11 +1077,7 @@ function render(doc) {
       const pct = el("span", "row-pct", limit ? null : reported);
       if (limit) {
         top.classList.add("with-usable");
-        const full = el("span", "full-balance");
-        full.append(el("span", "reported", reported), el("span", "usable", " (" + T.usable(r1(limit.usable), false) + ")"));
-        const short = el("span", "short-balance");
-        short.append(el("span", "reported", Math.round(rem) + "%"), el("span", "usable", " (≈" + r1(limit.usable) + "%)"));
-        pct.append(full, short);
+        pct.append(el("span", "reported", reported), el("span", "usable", " (≈" + r1(limit.usable) + "%)"));
       }
       top.append(pct);
       content.append(top);
