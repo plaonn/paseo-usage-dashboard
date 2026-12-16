@@ -152,7 +152,7 @@
     flex: 0 0 auto;
   }
   .act-chip.na { color: var(--dim); }
-  .meter { position: relative; display: block; }
+  .meter { position: relative; display: block; transform-origin: top left; }
   .meter.has-ruler { padding-bottom: 6px; }
   .meter .bar { position: relative; z-index: 1; }
   .bar.has-active-slot > i:first-child { opacity: 0.72; }
@@ -448,10 +448,32 @@ function snapMeters() {
   const tickDev = Math.max(1, Math.round(1.5 * dpr));
   const halfDev = Math.floor(tickDev / 2);
   const tickCss = (tickDev / dpr) + "px";
-  document.querySelectorAll(".meter").forEach(m => {
-    if (!m.getBoundingClientRect) return;
-    const mw = m.getBoundingClientRect().width;
+  // Measure unshifted layout in one pass so repeated resizes never accumulate offsets.
+  const meters = Array.from(document.querySelectorAll(".meter")).filter(m => m.getBoundingClientRect);
+  for (const m of meters) {
+    m.style.top = "";
+    m.style.transform = "";
+  }
+  const boxes = meters.map(m => m.getBoundingClientRect());
+  const barHeight = meters[0]?.querySelector(".bar")?.offsetHeight;
+  if (!barHeight) return;
+  const barPx = Math.max(1, Math.round(barHeight * dpr));
+  const scale = barPx / (barHeight * dpr);
+  // The 12px outline is centered on the 6px bar. Keep equal whole-device-pixel
+  // margins on both sides, including the border, even for odd bar heights.
+  const outlineHeight = document.querySelector(".meter .slot")?.offsetHeight ?? barHeight;
+  const outlinePx = barPx + 2 * Math.round((outlineHeight - barHeight) * dpr / 2);
+  meters.forEach((m, i) => {
+    const { width: mw, top } = boxes[i];
     if (!(mw > 0)) return;
+    // Layout may round before painting. Start on a whole CSS pixel, then
+    // translate the entire meter to the nearest physical pixel at paint time.
+    const y = Math.round(top);
+    m.style.top = (y - top) + "px";
+    const dy = Math.round(top * dpr) / dpr - y;
+    m.style.transform = "translateY(" + dy + "px) scaleY(" + scale + ")";
+    const slot = m.querySelector(".slot");
+    if (slot) slot.style.transform = "scaleY(" + outlinePx / (outlineHeight * dpr * scale) + ")";
     m.querySelectorAll("[data-pct]").forEach(el => {
       const l = parseFloat(el.getAttribute("data-pct"));
       if (!Number.isFinite(l)) return;
@@ -1110,6 +1132,7 @@ document.getElementById("editBtn").onclick = () => {
   const on = document.body.classList.toggle("editing");
   const btn = document.getElementById("editBtn");
   btn.textContent = on ? T.done : T.order;
+  requestAnimationFrame(snapMeters);
   btn.classList.toggle("active", on);
 };
 
@@ -1117,6 +1140,16 @@ load();
 setInterval(load, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("resize", snapMeters);
+if (typeof window !== "undefined" && window.matchMedia) {
+  function watchDensity() {
+    const query = window.matchMedia("(resolution: " + window.devicePixelRatio + "dppx)");
+    query.addEventListener("change", () => {
+      snapMeters();
+      watchDensity();
+    }, { once: true });
+  }
+  watchDensity();
+}
 </script>
 </body>
 </html>

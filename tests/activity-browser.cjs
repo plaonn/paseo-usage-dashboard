@@ -38,6 +38,59 @@ function doc(now) {
 
 const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
 
+// Compare the painted outline, gaps and fill, not just CSS distances.
+async function checkPixelRows(browser, density) {
+  const page = await browser.newPage({locale: "ko-KR", deviceScaleFactor: density,
+    viewport: {width: 630, height: 960}});
+  const data = doc(Date.now());
+  await page.route("**/*", route => {
+    const url = route.request().url();
+    if (url.endsWith("/usage.json")) return route.fulfill({json: data});
+    if (url.endsWith("/")) return route.fulfill({path: path.join(__dirname, "../server/index.html")});
+    return route.abort();
+  });
+  await page.goto("https://dashboard.test/");
+  await page.waitForSelector(".bar");
+  await page.click("#modeActivity");
+  for (const width of [630, 375]) {
+    await page.setViewportSize({width, height: 960});
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const png = await page.screenshot({fullPage: true});
+    const profiles = await page.evaluate(async src => {
+      const img = new Image();
+      img.src = src;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const d = devicePixelRatio;
+      return [...document.querySelectorAll(".slot-rem")].map(fill => {
+        const rect = fill.getBoundingClientRect();
+        const meter = fill.closest(".meter");
+        const outline = meter.querySelector(".slot").getBoundingClientRect();
+        const pace = meter.querySelector(".slot-pace")?.getBoundingClientRect();
+        const candidates = [0.3, 0.7].map(f => rect.left + rect.width * f);
+        const x = candidates.find(v => !pace || v < pace.left - 2 || v > pace.right + 2);
+        if (!x) throw Error("No clear sample column");
+        const rows = ctx.getImageData(Math.floor(x * d), Math.round(outline.top * d),
+          1, Math.round(outline.height * d)).data;
+        return Array.from(rows).filter((_, i) => i % 4 === 0);
+      });
+    }, "data:image/png;base64," + png.toString("base64"));
+    assert.equal(profiles.length, 3);
+    for (const profile of profiles) {
+      const context = JSON.stringify({density, width, profiles});
+      assert.deepEqual(profile, profiles[0], context);
+      assert.deepEqual(profile, [...profile].reverse(), context);
+      const fill = profile[Math.floor(profile.length / 2)];
+      assert.equal(profile.filter(red => red === fill).length, Math.round(6 * density), context);
+    }
+  }
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM});
   try {
@@ -170,6 +223,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.equal(await claude.locator(".slot").getAttribute("data-w"), "4");
       await page.close();
     }
+    for (const d of [1, 1.25, 1.5, 2]) await checkPixelRows(browser, d);
     console.log("browser checks ok");
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exit(1); });
