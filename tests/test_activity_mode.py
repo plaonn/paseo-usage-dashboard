@@ -332,7 +332,9 @@ class ActivityCollectorTests(unittest.TestCase):
         # Weekly drop below segment start (a.w - tol) is a genuine reset/anomaly -> bad.
         self.feed([(0, 20), (30, 25)], src="codex")
         r = self.feed([(35, 18)], start=T0 + 1800, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400, src="codex")
-        self.assertEqual(r["status"], "insufficient")
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["confidence"], "preliminary")
+        self.assertNotIn("slot", r)
         state = json.loads(read(self.cfg["activityStateFile"]))
         self.assertTrue(list(state["pairs"].values())[0]["segs"][-1].get("bad"))
         # Huge weekly drop staying above segment start widens qw >= dw -> degrades to weak (no ticks).
@@ -342,12 +344,22 @@ class ActivityCollectorTests(unittest.TestCase):
 
     def test_reset_inside_identity_and_changed_reset_start_new_segments(self):
         self.feed([(0, 20), (30, 23), (60, 26)])
-        # usage drop under the same reset identity: anomaly, segment discarded
+        # usage drop under the same reset identity: freeze the accepted prefix
         r = self.feed([(10, 26)], start=T0 + 7200, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400)
-        self.assertEqual(r["status"], "insufficient")
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(r["confidence"], "preliminary")
+        self.assertNotIn("slot", r)
         state = json.loads(read(self.cfg["activityStateFile"]))
         segs = list(state["pairs"].values())[0]["segs"]
         self.assertTrue(segs[-1].get("bad"))
+        self.assertEqual(segs[-1]["b"][1:], [60, 26])
+        self.assertEqual(segs[-1]["rejected"]["point"], [T0 + 7200, 10, 26])
+        self.assertTrue(segs[-1]["rejected"]["fiveDrop"])
+        self.assertNotIn("rejected", r)
+        self.assertEqual(r["slotPct"], 10)
+        # Legacy archives lack failure metadata but froze the same endpoints.
+        del segs[-1]["rejected"]
+        self.assertEqual(collect.estimate_ratio(segs, "plus")[0][-1], "preliminary")
         # a different 5h reset is a new segment, never stitched onto the old one
         r = self.feed([(0, 26), (30, 29)], start=T0 + 5 * 3600, fr=T0 + 9 * 3600, wr=T0 + 5 * 86400)
         segs = list(json.loads(read(self.cfg["activityStateFile"]))["pairs"].values())[0]["segs"]
@@ -355,6 +367,28 @@ class ActivityCollectorTests(unittest.TestCase):
         self.assertEqual(segs[-1]["a"][1:], [0, 26])
         self.assertEqual(r["status"], "ok")
         self.assertEqual(r["confidence"], "preliminary")
+
+    def test_gemini_frozen_prefix_idle_and_clean_recovery(self):
+        wr = T0 + 5 * 86400
+        def sample(offset, f, w, reset):
+            t = T0 + offset
+            raw = raw_antigravity(t, gem_5h=f, gem_wk=w, gem_fr=T0 + reset, gem_wr=wr)
+            _, acc = self.run_at([raw], t + 5)
+            return next(r for r in acc["antigravity"]["activity"]["rulers"]
+                        if r["weeklyId"] == "gemini-weekly")
+
+        sample(0, 5, 10, 14400)
+        sample(600, 85, 26, 14400)
+        sample(900, 30, 26, 14400)
+        idle = sample(18000, 0, 26, 36000)
+        self.assertEqual(idle["slotPct"], 20)
+        self.assertEqual(idle["confidence"], "preliminary")
+        self.assertNotIn("slot", idle)
+        self.assertEqual(sample(18600, 5, 27, 36000)["slotPct"], 20)
+        clean = sample(19200, 80, 50, 36000)
+        self.assertEqual(clean["slotPct"], 30)
+        self.assertEqual(clean["confidence"], "precise")
+        self.assertIn("slot", clean)
 
     def test_plan_change_does_not_mix_ratios(self):
         self.feed([(f, 20 + f // 10) for f in range(0, 61, 10)], plan="plus")
@@ -381,6 +415,25 @@ class ActivityCollectorTests(unittest.TestCase):
         state = json.loads(read(self.cfg["activityStateFile"]))
         self.assertEqual(sum(len(p["segs"]) for p in state["pairs"].values()), 2)
 
+    def test_idle_history_without_short_clock_then_resume(self):
+        wr = T0 + 5 * 86400
+        active = self.feed([(0, 20), (50, 30)], src="claude", wr=wr)
+        t = T0 + 18000
+        before = json.loads(read(self.cfg["activityStateFile"]))["pairs"]
+        for f, fr, weekly, plan, status in [
+                (0, None, wr, "plus", "ok"), (1, None, wr, "plus", "unavailable"),
+                (0, None, t - 1, "plus", "unavailable"), (0, None, wr, "pro", "insufficient")]:
+            _, acc = self.run_at([raw_pair("claude", f, 30, t, fr, weekly, plan)], t + 5)
+            r = acc["claude"]["activity"]["ruler"]
+            self.assertEqual(r["status"], status)
+            self.assertNotIn("slot", r)
+            if status == "ok":
+                self.assertEqual(r["slotPct"], active["slotPct"])
+        self.assertEqual(json.loads(read(self.cfg["activityStateFile"]))["pairs"], before)
+        resumed = self.feed([(5, 31)], start=t + 600, src="claude", wr=wr)
+        self.assertEqual(resumed["slotPct"], active["slotPct"])
+        self.assertIn("slot", resumed)
+
     def test_missing_or_unverified_resets_and_unavailable_publish_no_ruler(self):
         cases = {
             "null 5h reset": dict(fr=None),
@@ -399,7 +452,7 @@ class ActivityCollectorTests(unittest.TestCase):
     def test_antigravity_verified_pairs_measured_independently(self):
         gem_fr, gem_wr = T0 + 4 * 3600, T0 + 5 * 86400
         tp_fr, tp_wr = T0 + 3 * 3600, T0 + 6 * 86400
-        # Phase 1: Gemini active (20pp/slot), 3p unused (resetsAt=None) -> Gemini measures, 3p unavailable
+        # Phase 1: Gemini active (20pp/slot), 3p unused (resetsAt=None) -> Gemini measures, 3p lacks history
         acc = None
         for i, f in enumerate(range(0, 61, 10)):
             t = T0 + i * 600
@@ -413,7 +466,7 @@ class ActivityCollectorTests(unittest.TestCase):
         self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
         self.assertEqual(rulers["gemini-weekly"]["fiveHourId"], "gemini-5h")
         self.assertAlmostEqual(rulers["gemini-weekly"]["slotPct"], 20.0, delta=0.5)
-        self.assertEqual(rulers["3p-weekly"], {"status": "unavailable", "fiveHourId": "3p-5h", "weeklyId": "3p-weekly"})
+        self.assertEqual(rulers["3p-weekly"], {"status": "insufficient", "fiveHourId": "3p-5h", "weeklyId": "3p-weekly"})
         # Phase 2: 3p becomes active with its own independent ratio (10pp/slot)
         for i, f in enumerate(range(0, 61, 10)):
             t = T0 + 4200 + i * 600
@@ -427,14 +480,17 @@ class ActivityCollectorTests(unittest.TestCase):
         self.assertEqual(rulers["3p-weekly"]["fiveHourId"], "3p-5h")
         self.assertAlmostEqual(rulers["3p-weekly"]["slotPct"], 10.0, delta=0.5)
         self.assertEqual(rulers["3p-weekly"]["slot"]["basis"], "measured")
-        # Phase 3: Anomaly (decrease) on 3p invalidates ONLY 3p, never Gemini
+        # Phase 3: Only the 3p active slot is lost on a drop
         t_bad = T0 + 8400
         raw = raw_antigravity(t_bad, gem_5h=65.125, gem_wk=15.25, gem_fr=gem_fr, gem_wr=gem_wr,
                               tp_5h=10.0, tp_wk=35.75, tp_fr=tp_fr, tp_wr=tp_wr)
         _, acc = self.run_at([raw], t_bad + 5)
         rulers = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}
         self.assertEqual(rulers["gemini-weekly"]["status"], "ok")
-        self.assertEqual(rulers["3p-weekly"]["status"], "insufficient")
+        self.assertEqual(rulers["3p-weekly"]["status"], "ok")
+        self.assertNotIn("slot", rulers["3p-weekly"])
+        self.assertEqual(rulers["3p-weekly"]["confidence"], "preliminary")
+        self.assertAlmostEqual(rulers["3p-weekly"]["slotPct"], 10)
         # Verify no raw account identity leaked into published payload or local state
         published = json.dumps(acc["antigravity"])
         stored = read(self.cfg["activityStateFile"])

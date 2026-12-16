@@ -287,7 +287,7 @@ def card_observation(acct, now):
     return obs if obs is not None and obs <= now + FUTURE_SKEW_SEC else None
 
 
-def paired_point_for(acct, five, week, now):
+def paired_point_for(acct, five, week, now, *, allow_idle=False):
     """(obs, five, weekly, fu, wu, fr, wr) for one verified live pair, else None."""
     if acct.get("status") != "available":
         return None
@@ -296,9 +296,12 @@ def paired_point_for(acct, five, week, now):
         return None
     fu, wu = observed_usage(five), observed_usage(week)
     fr, wr = parse_iso(five.get("resetsAt")), parse_iso(week.get("resetsAt"))
-    if None in (fu, wu, fr, wr):
+    if None in (fu, wu, wr):
         return None
-    if not (obs < fr <= obs + FIVE_HOUR_SEC + RESET_TOLERANCE_SEC):
+    # An idle provider may omit the short clock. Only display history in
+    # that case. Never record a point or synthesize a reset.
+    idle = allow_idle and fu == 0 and five.get("resetsAt") is None
+    if not idle and (fr is None or not (obs < fr <= obs + FIVE_HOUR_SEC + RESET_TOLERANCE_SEC)):
         return None
     if not (obs < wr <= obs + WEEK_SEC + RESET_TOLERANCE_SEC):
         return None
@@ -359,7 +362,12 @@ def record_pairs(state, refs, sanitized, now):
             tol_w = max(2 * quantum(wu), DROP_TOLERANCE_PP)
             peak_w = seg.get("wh", last[2])
             if fu < last[1] - tol_f or wu < seg["a"][2] - tol_w:
-                seg["bad"] = True       # 5h reset or weekly drop below segment start: anomaly
+                # Freeze a..b before the rejected observation. Quarantine the
+                # rest of this identity and retain the first failure locally.
+                seg["bad"] = True
+                seg["rejected"] = {"point": [obs, fu, wu], "fr": fr, "wr": wr,
+                                   "fiveDrop": fu < last[1] - tol_f,
+                                   "weeklyDrop": wu < seg["a"][2] - tol_w}
             elif fu >= 100 or wu >= 100:
                 seg["closed"] = True    # saturated: keep the last unsaturated endpoint
             elif fu >= last[1] and wu >= last[2]:
@@ -464,6 +472,23 @@ def estimate_ratio(segs, plan):
     the stricter movement and relative-spread gates are met.
     """
     parts, raw_checks = _chain_probe_parts(segs, plan)
+    clean = _estimate_parts(parts, raw_checks)
+    if clean[1] in ("ok", "inconsistent"):
+        return clean
+
+    # Both legacy and current writers froze b before the rejected point.
+    # Keep these prefixes isolated, even across matching weekly endpoints.
+    # Check them against any new movement and never upgrade them to precise.
+    prefixes = [dict(s, bad=False, closed=True) for s in segs if s.get("bad")]
+    extra, checks = _chain_probe_parts(prefixes, plan)
+    if extra:
+        est, status = _estimate_parts(parts + extra, raw_checks + checks)
+        if status == "ok":
+            return (*est[:3], "preliminary"), status
+    return clean
+
+
+def _estimate_parts(parts, raw_checks):
     if not parts:
         return None, "insufficient"
     DF, DW, QF, QW = (sum(p[i] for p in parts) for i in range(4))
@@ -489,7 +514,7 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     """Derived weekly ruler for one verified pair; only aggregate numbers, no history."""
     ids = [str(five["id"]), str(week["id"])]
     base = {"fiveHourId": five["id"], "weeklyId": week["id"]} if include_ids else {}
-    point = paired_point_for(acct, five, week, now)
+    point = paired_point_for(acct, five, week, now, allow_idle=True)
     if point is None:
         return {"status": "unavailable", **base}
     obs, five, week, fu, wu, fr, wr = point
@@ -505,8 +530,8 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     k, lo, hi, confidence = est
     out = {"status": status, "confidence": confidence, "fiveHourId": five["id"], "weeklyId": week["id"],
            "slotPct": round(100 * k, 3), "slotLow": round(100 * lo, 3), "slotHigh": round(100 * hi, 3)}
-    if status == "weak":
-        return out  # Zero-compatible estimates never imply a current slot or remaining slot count.
+    if status == "weak" or fu == 0:
+        return out  # No active slot on an idle or sliding clock.
     seg = segs[-1] if segs else None
     if seg is not None and not seg.get("bad") and same_identity(seg, plan, fr, wr):
         _, af, aw = seg["a"]
