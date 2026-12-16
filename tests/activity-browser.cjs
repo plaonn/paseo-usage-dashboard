@@ -54,7 +54,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       await page.goto("https://dashboard.test/");
       await page.waitForSelector(".bar");
       // native view: untouched (zero activity elements), AGY order normalized
-      for (const sel of [".meter", ".cut", ".notch", ".pace", ".slot", ".slot-halo", ".slot-pace", ".stripe", ".row-slots", ".act-toggle", ".act-detail", ".act-chip"]) {
+      for (const sel of [".meter", ".cut", ".notch", ".pace", ".slot", ".slot-halo", ".slot-rem", ".slot-pace", ".stripe", ".row-slots", ".act-toggle", ".act-detail", ".act-chip"]) {
         assert.equal(await page.locator(sel).count(), 0, sel);
       }
       const agyCard = page.locator(".card").nth(2);
