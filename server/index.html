@@ -430,10 +430,47 @@ const num = v => typeof v === "number" && Number.isFinite(v);
 const r1 = v => String(Math.round(v * 10) / 10);
 const clamp = v => Math.max(0, Math.min(100, v));
 const pos = (node, left, width) => {
-  node.style.left = clamp(left) + "%";
-  if (width != null) node.style.width = Math.max(0, clamp(left + width) - clamp(left)) + "%";
+  const l = clamp(left);
+  node.style.left = l + "%";
+  if (node.setAttribute) node.setAttribute("data-pct", String(l));
+  if (width != null) {
+    const w = Math.max(0, clamp(left + width) - l);
+    node.style.width = w + "%";
+    if (node.setAttribute) node.setAttribute("data-w", String(w));
+  }
   return node;
 };
+
+function snapMeters() {
+  if (typeof document === "undefined" || !document.querySelectorAll) return;
+  const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
+  const tickDev = Math.max(1, Math.round(1.5 * dpr));
+  const halfDev = Math.floor(tickDev / 2);
+  const tickCss = (tickDev / dpr) + "px";
+  document.querySelectorAll(".meter").forEach(m => {
+    if (!m.getBoundingClientRect) return;
+    const mw = m.getBoundingClientRect().width;
+    if (!(mw > 0)) return;
+    m.querySelectorAll("[data-pct]").forEach(el => {
+      const l = parseFloat(el.getAttribute("data-pct"));
+      if (!Number.isFinite(l)) return;
+      const x0Dev = Math.round((l / 100) * mw * dpr);
+      const ws = el.getAttribute("data-w");
+      if (ws != null) {
+        const w = parseFloat(ws);
+        if (Number.isFinite(w)) {
+          const x1Dev = Math.round(((l + w) / 100) * mw * dpr);
+          el.style.left = (x0Dev / dpr) + "px";
+          el.style.width = (Math.max(0, x1Dev - x0Dev) / dpr) + "px";
+        }
+      } else {
+        el.style.left = ((x0Dev - halfDev) / dpr) + "px";
+        el.style.marginLeft = "0";
+        el.style.width = tickCss;
+      }
+    });
+  });
+}
 
 // Current observation of a live card; overlays never extrapolate past a reset.
 function liveCard(a, st) {
@@ -619,10 +656,12 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
         const x = anchor + n * r.slotPct;
         if (x > 0.5 && x < 99.5 && (drawSlot || n !== 0)) {
           bar.append(pos(el("i", prelim ? "notch prelim" : "notch"), x));
-          const tick = pos(el("span", prelim ? "cut prelim" : "cut"), x);
-          tick.setAttribute("aria-hidden", "true");
-          meter.append(tick);
-          hasRulerMarks = true;
+          if (!(drawSlot && (n === 0 || n === -1))) {
+            const tick = pos(el("span", prelim ? "cut prelim" : "cut"), x);
+            tick.setAttribute("aria-hidden", "true");
+            meter.append(tick);
+            hasRulerMarks = true;
+          }
         }
       }
     }
@@ -1025,6 +1064,7 @@ function render(doc) {
 
     app.append(card);
   });
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(snapMeters);
 }
 
 async function load() {
@@ -1056,6 +1096,7 @@ document.getElementById("editBtn").onclick = () => {
 load();
 setInterval(load, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("resize", snapMeters);
 </script>
 </body>
 </html>

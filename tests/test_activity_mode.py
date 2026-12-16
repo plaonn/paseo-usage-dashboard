@@ -788,9 +788,9 @@ class ActivityRenderTests(unittest.TestCase):
         # 12-minute-old observation stays fresh under 20m OBS_FRESH_MS
         self.assertTrue(any(s.startswith("slot@") for s in out["twelveMinObs"]["shapes"]))
         self.assertTrue(any(s.startswith("slot-pace@") for s in out["twelveMinObs"]["shapes"]))
-        # claude cuts (10) + antigravity gemini-weekly cuts (5 at 8, 28, 48, 68, 88)
+        # claude cuts (8, excluding slot edges 63 & 73) + antigravity gemini-weekly cuts (3 at 8, 28, 48; excluding slot edges 68 & 88)
         cuts = sorted(float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("cut@"))
-        self.assertEqual(cuts, [3, 8, 13, 23, 28, 33, 43, 48, 53, 63, 68, 73, 83, 88, 93])
+        self.assertEqual(cuts, [3, 8, 13, 23, 28, 33, 43, 48, 53, 83, 93])
         # insufficient ratio: plain weekly bar, detail explains gathering evidence
         self.assertIn("20% of 5h elapsed · 10% used", codex)
         self.assertIn("Weekly ruler: gathering evidence", codex)

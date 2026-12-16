@@ -70,7 +70,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.equal(await page.locator(".row-slots").count(), 3);
       assert.equal(await page.locator(".slot-pace").count(), 3);     // projected 5h pace inside each active weekly slot
       assert.equal(await page.locator(".slot.prelim").count(), 1);
-      assert.equal(await page.locator(".cut.prelim").count(), 9);
+      assert.equal(await page.locator(".cut.prelim").count(), 7);
       assert.equal(await page.locator(".act-toggle").count(), 0);
       assert.equal(await page.locator(".pool-hit").count(), 8);
       assert.equal(await page.locator(".act-detail:visible").count(), 0);  // default closed
