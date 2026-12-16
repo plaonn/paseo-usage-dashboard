@@ -950,16 +950,17 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertNotIn("elapsed", old["opened"][0])
         self.assertTrue(any(x.startswith("cut@") for x in old["shapes"]))
         self.assertTrue(any(x.startswith("pace@") for x in old["shapes"]))
-        self.assertFalse(any(x.startswith(("slot", "stripe")) for x in old["shapes"]))
-        # 5h reset already passed on a stale card: no fake new window, no footprint; ruler still shown
+        self.assertIn("slot@60%+10%", old["shapes"])
+        self.assertFalse(any(x.startswith("stripe") for x in old["shapes"]))
+        # 5h reset already passed on a stale card: no elapsed marker or consumed portion
         reset = out["fiveReset"]["opened"][0]
         self.assertNotIn("elapsed", reset)
         self.assertNotIn("this 5h", reset)
         self.assertIn("1 full 5h ≈ 10pp weekly", reset)
-        self.assertFalse(any(x.startswith(("slot", "stripe", "pace")) for x in out["fiveReset"]["shapes"]))
-        # no opening point: ruler anchored at the current edge, no footprint
+        self.assertFalse(any(x.startswith(("slot-pace", "stripe", "pace")) for x in out["fiveReset"]["shapes"]))
+        # no opening point: ruler anchored at the current edge, no measured consumption
         self.assertNotIn("this 5h", out["noSlot"]["opened"][0])
-        self.assertIn("cut@60%", out["noSlot"]["shapes"])
+        self.assertIn("slot@60%+10%", out["noSlot"]["shapes"])
         self.assertNotIn("this 5h", out["contradict"]["opened"][0])
         # slot box near the full end is clipped to the bar, not shifted
         self.assertIn("slot@0%+5%", out["edge"]["shapes"])

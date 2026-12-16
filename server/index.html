@@ -168,16 +168,8 @@
   .cut.prelim { opacity: 0.55; }
   .pace { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px;
     background: var(--fg); border-radius: 1px; pointer-events: none; z-index: 3; }
-  .slot-halo { position: absolute; top: -3px; height: 12px; border-radius: 4px;
-    background: rgba(255, 255, 255, 0.08); pointer-events: none; z-index: 0; }
-  .slot-halo.prelim { background: rgba(255, 255, 255, 0.05); }
-  .slot { position: absolute; top: 6px; height: 4px;
-    border-left: 1px solid #a6aebd; border-right: 1px solid #a6aebd; border-bottom: 1px solid #a6aebd;
-    border-bottom-left-radius: 2px; border-bottom-right-radius: 2px;
-    opacity: 0.9; pointer-events: none; z-index: 2; }
-  .slot.prelim { opacity: 0.55; }
-  .slot-preview { position: absolute; top: -3px; height: 12px; box-sizing: border-box;
-    border: 1px dashed var(--fg); border-radius: 3px; opacity: 0.8;
+  .slot { position: absolute; top: -3px; height: 12px; box-sizing: border-box;
+    border: 1px solid #b6bfcb; border-radius: 3px;
     pointer-events: none; z-index: 2; }
   .slot-pace { position: absolute; top: -2px; height: 10px; width: 2px; margin-left: -1px;
     background: var(--fg); opacity: 0.92; border-radius: 1px; pointer-events: none; z-index: 3; }
@@ -212,7 +204,6 @@
     .cut { background: CanvasText; }
     .pace, .slot-pace { background: CanvasText; }
     .slot { border-color: CanvasText; }
-    .slot-halo { border: 1px solid CanvasText; background: none; }
     .act-detail { border-color: CanvasText; }
   }
   @media (max-width: 420px) {
@@ -292,8 +283,7 @@ const T = IS_KO ? {
   slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
   slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (범위 " + lo + "–" + hi + "%p)",
   prelimNote: "관측이 쌓일수록 오차 범위가 좁혀짐",
-  preview: "점선은 다음 5시간 1회분을 주간 잔량 범위 안에서 표시합니다.",
-  clockOnly: "밝은 구간은 이번 5시간 1회분, 흰 선은 경과 시간입니다.",
+  allowance: "테두리는 주간 잔량 안에서 5시간 1회분의 크기를 보여 줍니다.",
   slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p",
   openedMeasured: (o, lo, hi) => "시작점 " + o + "% (" + lo + "–" + hi + "%)",
   openedDerived: (o, lo, hi) => "추정 시작점 ≈" + o + "% (" + lo + "–" + hi + "%)",
@@ -354,8 +344,7 @@ const T = IS_KO ? {
   slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
   slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (range " + lo + "–" + hi + "pp)",
   prelimNote: "Wide range — narrows as more usage is observed",
-  preview: "Dashes show the next 5h allowance, capped at the weekly balance.",
-  clockOnly: "The highlight shows one 5h allowance. The white line shows elapsed time.",
+  allowance: "The outline shows one 5h allowance, capped at the weekly balance.",
   slotNow: (a, s) => "this 5h " + a + " of " + s + "pp",
   openedMeasured: (o, lo, hi) => "opened " + o + "% (" + lo + "–" + hi + "%)",
   openedDerived: (o, lo, hi) => "estimated opening ~" + o + "% (" + lo + "–" + hi + "%)",
@@ -572,16 +561,6 @@ function isPreliminary(r) {
   return Boolean(r && r.confidence === "preliminary");
 }
 
-// Display only. An unused allowance never reduces the remaining count.
-function idleFootprint(a, r, nowMs) {
-  if (r.status !== "ok" || r.slot) return null;
-  const matches = (a.windows || []).filter(w => w && w.id === r.fiveHourId);
-  const f = matches[0];
-  if (matches.length !== 1 || f.durationSeconds !== FIVE_HOUR_S || usedPercent(f) !== 0) return null;
-  if (f.resetsAt == null) return "preview";
-  return fiveHourElapsed(f, nowMs) == null ? null : "clockOnly";
-}
-
 function currentSlot(a, r, weeklyUsed, nowMs) {
   const s = r.slot;
   if (!s || !num(s.openedPct) || !num(s.openedLow) || !num(s.openedHigh) || !num(weeklyUsed)) return null;
@@ -677,11 +656,11 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
   }
   if (r) {
     const prelim = isPreliminary(r);
-    const idle = remaining > 0 && idleFootprint(a, r, st.nowMs);
-    const slot = idle === "clockOnly" ? { opened: used, actual: 0, tight: true }
-      : usageFresh && currentSlot(a, r, used, st.nowMs);
-    const drawSlot = slot && slot.tight;
-    const anchor = drawSlot ? 100 - slot.opened : remaining;
+    // The weekly scale is independent of the short clock. Only a verified
+    // opening moves the outline or adds a consumed portion.
+    const slot = usageFresh && currentSlot(a, r, used, st.nowMs);
+    const anchor = slot && slot.tight ? 100 - slot.opened : remaining;
+    const drawSlot = anchor > 0;
     let hasRulerMarks = false;
     if (r.slotPct >= MIN_CUT_PCT) {
       const n0 = Math.ceil(-anchor / r.slotPct), n1 = Math.floor((100 - anchor) / r.slotPct);
@@ -698,32 +677,23 @@ function activityMeter(bar, a, w, remaining, st, tone = "") {
         }
       }
     }
-    if (idle === "preview") {
-      const outline = pos(el("span", "slot-preview"), remaining - r.slotPct, r.slotPct);
-      outline.setAttribute("aria-hidden", "true");
-      meter.append(outline);
-      hasRulerMarks = true;
-    }
     if (drawSlot) {
-      const right = 100 - slot.opened;
+      const right = anchor;
       const slotLeft = Math.max(0, right - r.slotPct);
       const slotRemW = Math.max(0, Math.min(remaining, right) - slotLeft);
       bar.className = "bar has-active-slot";
-      const halo = pos(el("span", prelim ? "slot-halo prelim" : "slot-halo"), right - r.slotPct, r.slotPct);
-      halo.setAttribute("aria-hidden", "true");
-      meter.append(halo);
       if (slotRemW > 0) {
         const remCls = tone === "danger" || tone === "warning" ? "slot-rem " + tone : "slot-rem";
         bar.append(pos(el("i", remCls), slotLeft, slotRemW));
       }
       const stripeCls = tone === "danger" || tone === "warning" ? "stripe " + tone : "stripe";
-      if (slot.actual > 0) bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
+      if (slot && slot.tight && slot.actual > 0) bar.append(pos(el("i", stripeCls), right - slot.actual, slot.actual));
       const rail = pos(el("span", prelim ? "slot prelim" : "slot"), right - r.slotPct, r.slotPct);
       rail.setAttribute("aria-hidden", "true");
       meter.append(rail);
       hasRulerMarks = true;
-      const fiveWin = (a.windows || []).find(x => x && x.id === r.fiveHourId);
-      const slotE = fiveWin ? fiveHourElapsed(fiveWin, st.nowMs) : null;
+      const fives = (a.windows || []).filter(x => x && x.id === r.fiveHourId);
+      const slotE = fives.length === 1 ? fiveHourElapsed(fives[0], st.nowMs) : null;
       if (slotE != null) {
         const paceX = right - slotE * r.slotPct;
         if (paceX >= 0 && paceX <= 100) {
@@ -760,9 +730,9 @@ function poolDetail(a, pool, st, tr) {
       const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
       lines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
       if (r.status === "weak") lines.push(tr.weakRulerNote);
-      const idle = rem > 0 && idleFootprint(a, r, st.nowMs);
-      if (idle) lines.push(tr[idle]);
+
       const slot = !fresh || r.status === "weak" ? null : currentSlot(a, r, wUsed, st.nowMs);
+      if (r.status === "ok" && rem > 0 && !(slot && slot.tight)) lines.push(tr.allowance);
       if (slot) {
         const parts = [tr.slotNow(r1(slot.actual), r1(r.slotPct))];
         const oFmt = slot.basis === "measured" ? tr.openedMeasured : tr.openedDerived;

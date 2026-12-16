@@ -66,7 +66,7 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       assert.deepEqual(await agyCard.locator(".row").evaluateAll(els => els.map(e => e.getAttribute("data-window-id"))), AGY_ORDER);
       assert.equal(await page.locator(".pace").count(), 3);          // claude, codex, gemini-5h (3p-5h has no reset)
       assert.equal(await page.locator(".slot").count(), 3);          // claude, codex (prelim), antigravity gemini-weekly
-      assert.equal(await page.locator(".slot-halo").count(), 3);
+
       assert.equal(await page.locator(".row-slots").count(), 3);
       assert.equal(await page.locator(".slot-pace").count(), 3);     // projected 5h pace inside each active weekly slot
       assert.equal(await page.locator(".slot.prelim").count(), 1);
@@ -128,7 +128,8 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       const gemWeek = agyCard.locator('[data-window-id="gemini-weekly"]');
       assert.ok(await gemWeek.locator(".cut").count() > 0);
       assert.equal(await gemWeek.locator(".row-slots").count(), 1);
-      assert.equal(await agyCard.locator(".slot, .slot-pace").count(), 0);
+      assert.equal(await gemWeek.locator(".slot-pace").count(), 1);
+      assert.equal(await gemWeek.locator(".stripe").count(), 0);
       assert.equal(await page.locator(".pace").count(), 1); // no expired, missing or not-yet-started clocks
       // Same idle reading, with and without a clock. Keep counts inclusive.
       expired.windows[0] = { ...expired.windows[0], usedPct: 0, remainingPct: 100, resetsAt: null };
@@ -139,8 +140,20 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       await page.waitForSelector(".bar");
       await page.click("#modeActivity");
       const claude = page.locator(".card").first();
-      assert.equal(await claude.locator(".slot-preview").getAttribute("data-w"), "10");
-      assert.equal(await claude.locator(".slot-pace, .slot, .stripe").count(), 0);
+      assert.equal(await claude.locator(".slot").getAttribute("data-w"), "10");
+      assert.equal(await claude.locator(".slot-pace, .stripe").count(), 0);
+      assert.equal(await claude.locator(".slot-rem").getAttribute("data-w"), "10");
+      const outlines = await page.locator(".slot").evaluateAll(nodes => nodes.map(node => {
+        const css = getComputedStyle(node);
+        const box = node.getBoundingClientRect();
+        const bar = node.parentElement.querySelector(".bar").getBoundingClientRect();
+        return [css.borderTopStyle, css.borderBottomStyle, css.borderColor,
+                box.top < bar.top && box.bottom > bar.bottom];
+      }));
+      assert.equal(outlines.length, 3);
+      for (const outline of outlines) {
+        assert.deepEqual(outline, ["solid", "solid", outlines[0][2], true]);
+      }
       assert.match(await claude.locator(".row-slots").innerText(), /^7\/10/);
       assert.equal(await gemWeek.locator(".slot-rem").getAttribute("data-w"), "20");
       assert.equal(await gemWeek.locator(".slot-pace").count(), 1);
@@ -152,8 +165,9 @@ const AGY_ORDER = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
       await page.reload();
       await page.waitForSelector(".bar");
       await page.click("#modeActivity");
-      assert.equal(await gemWeek.locator(".slot, .slot-preview, .slot-pace").count(), 0);
-      assert.equal(await claude.locator(".slot-preview").getAttribute("data-w"), "4");
+      assert.equal(await gemWeek.locator(".slot-pace").count(), 0);
+      assert.equal(await gemWeek.locator(".slot").count(), 1);
+      assert.equal(await claude.locator(".slot").getAttribute("data-w"), "4");
       await page.close();
     }
     console.log("browser checks ok");
