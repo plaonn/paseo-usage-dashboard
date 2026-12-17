@@ -36,16 +36,18 @@ reordering. A textual rule alone does not replace these checks.
 
 ## Activity details and rounding
 
-The existing 5-hour and weekly rows open a popup for their logical pool on click,
-tap, Enter, or Space. Escape and outside clicks close it. This keeps the ordinary
-card layout intact instead of adding a disclosure pill or shifting adjacent rows.
+Each 5-hour and weekly row opens a compact popup for its own hidden details on
+click, tap, Enter, or Space (rows with no extra activity details stay plain).
+Escape and outside clicks close it. This keeps the ordinary card layout intact
+instead of adding a disclosure pill or shifting adjacent rows, and avoids
+repeating values already shown on the card or mixing 5-hour and weekly notes.
 
 If both displayed observations increased and the 5-hour increase is larger than
-its rounding uncertainty, a weekly increase that could still be zero can be
-shown as a broad preliminary interval in the popup. It does not draw ticks or
-imply a slot count: dividing by its zero lower bound would falsely imply a
-bounded number of slots. Flat, contradictory, and unavailable observations do
-not produce estimates.
+its rounding uncertainty, a weekly increase that could still be zero stays
+withheld in the weekly popup (`weak` status) without drawing ticks or implying a
+slot count: dividing by its zero lower bound would falsely imply a bounded
+number of slots. Flat, contradictory, and unavailable observations do not
+produce estimates.
 
 
 The 5h elapsed-time marker is not a consumption estimate: an older sample can

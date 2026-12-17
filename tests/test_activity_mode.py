@@ -766,6 +766,13 @@ const docs = {
   edge: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, windows: [five(30, 3 * H), weekly(96)],
           activity: {running: 1, ruler: {...ruler, slot: {openedPct: 95, openedLow: 94.5, openedHigh: 95.5,
           basis: "measured"}}}}]},
+  limitedEarly: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct,
+          windows: [five(30, 3 * H), {...weekly(96), resetsAt: _iso(_now + H)}],
+          activity: {running: 1, ruler: {...prelimRuler, slot: undefined}}}]},
+  idleLimited: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct,
+          successfulAt: _iso(_now - 3600000),
+          windows: [five(0, null), weekly(96)],
+          activity: {running: 0, ruler: {...ruler, slot: undefined}}}]},
   v2NoConf: {generatedAt: _iso(_now), activity: meta(), accounts: [{...acct, activity: {running: 1,
           ruler: {status: "ok", fiveHourId: "five_hour", weeklyId: "weekly", slotPct: 10, slotLow: 9.6, slotHigh: 10.4}}}]},
   v1: {generatedAt: _iso(_now), activity: {version: 1, sampledAt: _iso(_now), deltaMinutes: 15},
@@ -793,14 +800,21 @@ for (const [k, d] of Object.entries(docs)) {
   const toggles = nodes(elements.get("app")).filter(n => n.className === "pool-hit");
   const toggleInfo = toggles.map(b => ({text: b.textContent, cls: b.className, expanded: b.attrs["aria-expanded"], label: b.attrs["aria-label"]}));
   const snapshots = cards.map(() => new Set());
+  const byRow = cards.map(() => ({}));
   toggles.forEach(b => {
     b.onclick();
-    cards.forEach((card, i) => nodes(card).filter(n => n.className === "act-detail" && !n.hidden).forEach(n => snapshots[i].add(flatVisible(n))));
+    cards.forEach((card, i) => nodes(card).filter(n => n.attrs && n.attrs["data-window-id"]).forEach(row => {
+      const pop = nodes(row).find(n => n.className === "act-detail" && !n.hidden);
+      if (pop) {
+        snapshots[i].add(flatVisible(pop));
+        byRow[i][row.attrs["data-window-id"]] = (pop.children || []).map(c => c.textContent);
+      }
+    }));
   });
   const opened = snapshots.map((s, i) => closed[i] + [...s].join(""));
   const afterToggleExpanded = toggles.map(b => b.attrs["aria-expanded"]);
   out[k] = {
-    closed, opened, meta: elements.get("meta").textContent, shapes: shapes(),
+    closed, opened, byRow, meta: elements.get("meta").textContent, shapes: shapes(),
     toggles: toggleInfo, afterToggleExpanded,
     rowIds: cards.map(rowIds), rowPairs: cards.map(rowPairs),
   };
@@ -869,20 +883,22 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertIn("|≈7/10 ×5h|", out["prelim"]["closed"][0])
         # AGY Gemini: (88-20)/20 = 3.4 / 5
         self.assertIn("|3.4/5 ×5h|", out["fresh"]["closed"][2])
-        for hidden_text in ("elapsed", "full 5h", "pp weekly", "Observed"):
+        for hidden_text in ("elapsed", "full 5h", "pp weekly"):
             self.assertNotIn(hidden_text, closed_all)
-        # Both rows per pool can open details, with one popover visible at a time.
-        self.assertEqual(len(out["fresh"]["toggles"]), 8)  # claude, codex, ag-gemini, ag-3p
+        # Rows with hidden activity details can open their own popup; idle 3p-5h without a limit stays plain.
+        self.assertEqual(len(out["fresh"]["toggles"]), 7)
         self.assertTrue(all(t["expanded"] == "false" for t in out["fresh"]["toggles"]))
         self.assertEqual(out["fresh"]["afterToggleExpanded"].count("true"), 1)
-        # Opened details reveal elapsed comparison, weekly bounds, opening, remaining, freshness
+        # Opened details are scoped per bar without card/row duplicates or static legends
+        claude_rows, codex_rows, ag_rows = out["fresh"]["byRow"]
+        self.assertEqual(claude_rows["five_hour"], ["40% of 5h elapsed"])
+        self.assertEqual(claude_rows["weekly"], [
+            "1 full 5h ≈ 10pp weekly (9.6–10.4pp)",
+            "This 5h: 3 of 10pp used",
+        ])
         claude, codex, ag = out["fresh"]["opened"]
-        self.assertIn("40% of 5h elapsed · 30% used", claude)
-        self.assertIn("1 full 5h ≈ 10pp weekly (9.6–10.4pp)", claude)
-        self.assertIn("this 5h 3 of 10pp · opened 27% (26.5–27.5%)", claude)
-        self.assertIn("6.7–7.3 full 5h left", claude)
-        self.assertIn("Observed 2m ago", claude)
-        self.assertNotIn("15m", claude)
+        for removed in ("30% used", "opened ", "full 5h left", "Observed", "outline", "dimmed", "15m"):
+            self.assertNotIn(removed, claude)
         shapes = out["fresh"]["shapes"]
         paces = [float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("pace@")]
         self.assertAlmostEqual(paces[0], 60, places=2)            # 100 - 40% elapsed on the remaining bar
@@ -899,30 +915,50 @@ class ActivityRenderTests(unittest.TestCase):
         # claude cuts (8, excluding slot edges 63 & 73) + antigravity gemini-weekly cuts (3 at 8, 28, 48; excluding slot edges 68 & 88)
         cuts = sorted(float(x.split("@")[1].rstrip("%")) for x in shapes if x.startswith("cut@"))
         self.assertEqual(cuts, [3, 8, 13, 23, 28, 33, 43, 48, 53, 83, 93])
-        # insufficient ratio: plain weekly bar, detail explains gathering evidence
-        self.assertIn("20% of 5h elapsed · 10% used", codex)
-        self.assertIn("Weekly ruler: gathering evidence", codex)
-        # multi-pair antigravity: AGY order normalized, gemini-weekly shows ruler, 3p-weekly stays plain
+        # insufficient ratio: plain weekly bar, detail explains gathering evidence on weekly row only
+        self.assertEqual(codex_rows["five_hour"], ["20% of 5h elapsed"])
+        self.assertEqual(codex_rows["weekly"], ["Weekly ruler: gathering evidence"])
+        # multi-pair antigravity: AGY order normalized, gemini-weekly shows ruler, idle 3p-5h has no popup
         self.assertEqual(out["fresh"]["rowIds"][2], ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"])
-        self.assertIn("80% of 5h elapsed · 20% used", ag)
+        self.assertEqual(ag_rows["gemini-5h"], ["80% of 5h elapsed"])
+        self.assertEqual(ag_rows["gemini-weekly"], [
+            "1 full 5h ≈ 20pp weekly (19.2–20.8pp)",
+            "This 5h: 4 of 20pp used",
+        ])
+        self.assertNotIn("3p-5h", ag_rows)
+        self.assertEqual(ag_rows["3p-weekly"], ["Weekly ruler: unavailable for current window"])
         self.assertEqual(ag.count("elapsed"), 1)
-        self.assertIn("1 full 5h ≈ 20pp weekly (19.2–20.8pp)", ag)
-        self.assertIn("this 5h 4 of 20pp · opened 12% (11.5–12.5%)", ag)
-        self.assertIn("≈4.2 full 5h left", ag)
         self.assertIn("stripe@84%+4%", shapes)
         self.assertIn("slot@68%+20%", shapes)
-        # preliminary one-turn estimate: dashed marks, approx badge on closed toggle, bounds in detail
+        # preliminary one-turn estimate: dashed marks, weekly row carries preliminary label & compact bounds
         self.assertEqual(out["prelim"]["toggles"][0]["cls"], "pool-hit")
-        self.assertIn("preliminary estimate", out["prelim"]["toggles"][0]["label"])
+        self.assertNotIn("preliminary estimate", out["prelim"]["toggles"][0]["label"])
+        self.assertIn("preliminary estimate", out["prelim"]["toggles"][1]["label"])
         self.assertTrue(any(s.startswith("cut prelim@") for s in out["prelim"]["shapes"]))
         self.assertTrue(any(s.startswith("slot prelim@") for s in out["prelim"]["shapes"]))
-        self.assertNotIn("range 5–16pp", out["prelim"]["closed"][0])
-        self.assertIn("Preliminary · 1 full 5h ≈ 10pp weekly (range 5–16pp)", out["prelim"]["opened"][0])
-        self.assertIn("Wide range — narrows as more usage is observed", out["prelim"]["opened"][0])
+        self.assertNotIn("5–16pp", out["prelim"]["closed"][0])
+        self.assertEqual(out["prelim"]["byRow"][0]["five_hour"], ["40% of 5h elapsed"])
+        self.assertEqual(out["prelim"]["byRow"][0]["weekly"], [
+            "Preliminary · 1 full 5h ≈ 10pp weekly (5–16pp)",
+            "This 5h: 2 of 10pp used",
+        ])
+        self.assertNotIn("Wide range", out["prelim"]["opened"][0])
+        # weekly-limited 5h shows cap/early/prelim range on 5h row only, not weekly row
+        self.assertEqual(out["limitedEarly"]["byRow"][0]["five_hour"], [
+            "40% of 5h elapsed",
+            "Capped by weekly quota until weekly reset (25.3–70% usable)",
+        ])
+        self.assertEqual(out["limitedEarly"]["byRow"][0]["weekly"], [
+            "Preliminary · 1 full 5h ≈ 10pp weekly (5–16pp)",
+        ])
+        self.assertIn("preliminary estimate", out["limitedEarly"]["toggles"][0]["label"])
+        # idle weekly-limited 5h still opens its own concise cap note
+        self.assertEqual(out["idleLimited"]["byRow"][0]["five_hour"], ["Capped by weekly quota"])
+        self.assertEqual(out["idleLimited"]["byRow"][0]["weekly"], ["1 full 5h ≈ 10pp weekly (9.6–10.4pp)"])
         # both antigravity pairs measured independently (one precise, one preliminary)
-        both_card = out["agBoth"]["opened"][0]
-        self.assertIn("1 full 5h ≈ 20pp weekly (19.2–20.8pp)", both_card)
-        self.assertIn("Preliminary · 1 full 5h ≈ 10pp weekly (range 5–16pp)", both_card)
+        both_rows = out["agBoth"]["byRow"][0]
+        self.assertEqual(both_rows["gemini-weekly"][0], "1 full 5h ≈ 20pp weekly (19.2–20.8pp)")
+        self.assertEqual(both_rows["3p-weekly"][0], "Preliminary · 1 full 5h ≈ 10pp weekly (5–16pp)")
         self.assertIn("stripe@85%+5%", out["agBoth"]["shapes"])
         self.assertIn("slot@70%+20%", out["agBoth"]["shapes"])
         self.assertIn("stripe@65%+5%", out["agBoth"]["shapes"])
@@ -944,33 +980,28 @@ class ActivityRenderTests(unittest.TestCase):
                 self.assertEqual(out[case]["shapes"], [])
         self.assertEqual(out["staleSnapshot"]["toggles"], [])
         old = out["oldObs"]
-        self.assertIn("1 full 5h ≈ 10pp weekly", old["opened"][0])
-        self.assertIn("Observed", old["opened"][0])
-        self.assertNotIn("this 5h", old["opened"][0])
-        self.assertNotIn("elapsed", old["opened"][0])
+        self.assertNotIn("five_hour", old["byRow"][0])
+        self.assertEqual(old["byRow"][0]["weekly"], ["1 full 5h ≈ 10pp weekly (9.6–10.4pp)"])
         self.assertTrue(any(x.startswith("cut@") for x in old["shapes"]))
         self.assertTrue(any(x.startswith("pace@") for x in old["shapes"]))
         self.assertIn("slot@60%+10%", old["shapes"])
         self.assertFalse(any(x.startswith("stripe") for x in old["shapes"]))
         # 5h reset already passed on a stale card: no elapsed marker or consumed portion
-        reset = out["fiveReset"]["opened"][0]
-        self.assertNotIn("elapsed", reset)
-        self.assertNotIn("this 5h", reset)
-        self.assertIn("1 full 5h ≈ 10pp weekly", reset)
+        reset = out["fiveReset"]["byRow"][0]
+        self.assertNotIn("five_hour", reset)
+        self.assertEqual(reset["weekly"], ["1 full 5h ≈ 10pp weekly (9.6–10.4pp)"])
         self.assertFalse(any(x.startswith(("slot-pace", "stripe", "pace")) for x in out["fiveReset"]["shapes"]))
-        # no opening point: ruler anchored at the current edge, no measured consumption
-        self.assertNotIn("this 5h", out["noSlot"]["opened"][0])
+        # no opening point: ruler anchored at the current edge, no measured consumption or static legend
+        self.assertEqual(out["noSlot"]["byRow"][0]["weekly"], ["1 full 5h ≈ 10pp weekly (9.6–10.4pp)"])
         self.assertIn("slot@60%+10%", out["noSlot"]["shapes"])
-        self.assertNotIn("this 5h", out["contradict"]["opened"][0])
+        self.assertEqual(out["contradict"]["byRow"][0]["weekly"], ["1 full 5h ≈ 10pp weekly (9.6–10.4pp)"])
         # slot box near the full end is clipped to the bar, not shifted
         self.assertIn("slot@0%+5%", out["edge"]["shapes"])
         self.assertFalse(any(s.startswith(("cut@", "slot@", "stripe@")) for s in out["weak"]["shapes"]))
-        self.assertIn("range 0–100pp", out["weak"]["opened"][0])
-        self.assertIn("ruler ticks are hidden", out["weak"]["opened"][0])
-        self.assertNotIn("full 5h left", out["weak"]["opened"][0])
-        # wide bounds: shown as a range, slot equivalents withheld
-        self.assertIn("Preliminary · 1 full 5h ≈ 10pp weekly (range 6–14pp)", out["wide"]["opened"][0])
-        self.assertNotIn("full 5h left", out["wide"]["opened"][0])
+        self.assertEqual(out["weak"]["byRow"][0]["weekly"], ["Weekly ruler withheld · change within rounding error"])
+        self.assertNotIn("preliminary estimate", out["weak"]["toggles"][1]["label"])
+        # wide bounds: shown as a range on weekly row without static note
+        self.assertEqual(out["wide"]["byRow"][0]["weekly"], ["Preliminary · 1 full 5h ≈ 10pp weekly (6–14pp)"])
         # v2 payload without confidence field defaults to solid precise
         self.assertTrue(any(s.startswith("cut@") for s in out["v2NoConf"]["shapes"]))
         self.assertFalse(any("prelim" in s for s in out["v2NoConf"]["shapes"]))
@@ -997,13 +1028,23 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertIn("|6.3/10회|", out["fresh"]["closed"][0])
         self.assertIn("|≈7/10회|", out["prelim"]["closed"][0])
         self.assertNotIn("경과", out["fresh"]["closed"][0])
-        claude = out["fresh"]["opened"][0]
-        self.assertIn("5시간 중 40% 경과 · 30% 사용", claude)
-        self.assertIn("5시간 1회분 ≈ 주간 10%p (9.6–10.4%p)", claude)
-        self.assertIn("이번 5시간 3/10%p · 시작점 27% (26.5–27.5%)", claude)
-        self.assertIn("5시간 6.7–7.3회분 남음", claude)
-        self.assertIn("관측 2분 전", claude)
-        self.assertIn("초기 추정 · 5시간 1회분 ≈ 주간 10%p (범위 5–16%p)", out["prelim"]["opened"][0])
+        claude_rows = out["fresh"]["byRow"][0]
+        self.assertEqual(claude_rows["five_hour"], ["5시간 중 40% 경과"])
+        self.assertEqual(claude_rows["weekly"], [
+            "5시간 1회분 ≈ 주간 10%p (9.6–10.4%p)",
+            "이번 5시간 3/10%p 사용",
+        ])
+        self.assertEqual(out["prelim"]["byRow"][0]["weekly"][0], "초기 추정 · 5시간 1회분 ≈ 주간 10%p (5–16%p)")
+        self.assertEqual(out["weak"]["byRow"][0]["weekly"], ["주간 눈금 보류 · 변화량 부족 (반올림 오차 범위 내)"])
+        self.assertEqual(out["limitedEarly"]["byRow"][0]["five_hour"], [
+            "5시간 중 40% 경과",
+            "주간 한도로 제한 (실사용 25.3–70%) · 주간 리셋 전까지",
+        ])
+        self.assertEqual(out["idleLimited"]["byRow"][0]["five_hour"], ["주간 한도로 제한"])
+        for removed in ("30% 사용", "시작점", "회분 남음", "관측 ", "테두리는", "왼쪽의 어두운", "좁혀짐"):
+            self.assertNotIn(removed, out["fresh"]["opened"][0])
+            self.assertNotIn(removed, out["prelim"]["opened"][0])
+            self.assertNotIn(removed, out["limitedEarly"]["opened"][0])
         self.assertEqual(out["btn"], "활동")
 
     def test_narrow_width_layout_rules(self):

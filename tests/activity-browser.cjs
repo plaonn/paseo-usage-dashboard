@@ -125,7 +125,7 @@ async function checkPixelRows(browser, density) {
       assert.equal(await page.locator(".slot.prelim").count(), 1);
       assert.equal(await page.locator(".cut.prelim").count(), 7);
       assert.equal(await page.locator(".act-toggle").count(), 0);
-      assert.equal(await page.locator(".pool-hit").count(), 8);
+      assert.equal(await page.locator(".pool-hit").count(), 7);
       assert.equal(await page.locator(".act-detail:visible").count(), 0);  // default closed
       // overlays stay inside the bar's box; nothing overflows the narrow viewport while closed
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -135,24 +135,30 @@ async function checkPixelRows(browser, density) {
       }));
       assert(boxes.every(([a, b]) => a && b), JSON.stringify(boxes));
 
-      // open preliminary Codex pool via touch tap -> bounds 5-16 revealed, no overflow
-      const prelimToggle = page.locator(".card").nth(1).locator(".pool-hit").first();
+      // open preliminary Codex weekly row via touch tap -> bounds 5-16 revealed, no 5h text or overflow
+      const prelimToggle = page.locator(".card").nth(1).locator(".pool-hit").last();
       await prelimToggle.tap();
       assert.equal(await prelimToggle.getAttribute("aria-expanded"), "true");
       assert.equal(await page.locator(".act-detail:visible").count(), 1);
       const prelimText = await page.locator(".act-detail:visible").innerText();
       assert(/5–16/.test(prelimText), prelimText);
-      assert(!/runs out|소진|도달/.test(prelimText), prelimText);
+      assert(!/elapsed|경과|runs out|소진|도달/.test(prelimText), prelimText);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
-      // open & close Claude pool via keyboard (Enter / Space)
+      // open Claude 5h row -> only 5h elapsed shown (no weekly ratio)
+      const claudeFive = page.locator(".card").nth(0).locator(".pool-hit").first();
+      await claudeFive.tap();
+      const claudeFiveText = await page.locator(".card").nth(0).locator(".act-detail:visible").innerText();
+      assert(/40%/.test(claudeFiveText) && !/9\.6–10\.4/.test(claudeFiveText), claudeFiveText);
+
+      // open & close Claude weekly row via keyboard (Enter / Space)
       const claudeToggle = page.locator(".card").nth(0).locator(".pool-hit").last();
       await claudeToggle.focus();
       await page.keyboard.press("Enter");
       assert.equal(await claudeToggle.getAttribute("aria-expanded"), "true");
       assert.equal(await page.locator(".act-detail:visible").count(), 1);
       const claudeDetail = await page.locator(".card").nth(0).locator(".act-detail:visible").innerText();
-      assert(/9\.6–10\.4/.test(claudeDetail), claudeDetail);
+      assert(/9\.6–10\.4/.test(claudeDetail) && !/elapsed|경과/.test(claudeDetail), claudeDetail);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.keyboard.press("Space");
       assert.equal(await claudeToggle.getAttribute("aria-expanded"), "false");

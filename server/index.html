@@ -282,28 +282,23 @@ const T = IS_KO ? {
   running: n => "BG " + n + "개",
   runningNA: "BG —",
   runningNATip: "실행 중인 BG 수를 확인할 수 없음",
-  elapsed: (e, u) => "5시간 중 " + e + "% 경과" + (u == null ? "" : " · " + u + "% 사용"),
+  elapsed: e => "5시간 중 " + e + "% 경과",
   slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
-  slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (범위 " + lo + "–" + hi + "%p)",
-  prelimNote: "관측이 쌓일수록 오차 범위가 좁혀짐",
-  allowance: "테두리는 주간 잔량 안에서 5시간 1회분의 크기를 보여 줍니다.",
-  slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p",
-  openedMeasured: (o, lo, hi) => "시작점 " + o + "% (" + lo + "–" + hi + "%)",
-  openedDerived: (o, lo, hi) => "추정 시작점 ≈" + o + "% (" + lo + "–" + hi + "%)",
-  slotsLeft: n => "5시간 " + n + "회분 남음",
+  slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
+  slotNow: (a, s) => "이번 5시간 " + a + "/" + s + "%p 사용",
+  limitedDetail: (early, range) => "주간 한도로 제한" + (range ? " (실사용 " + range + ")" : "") + (early ? " · 주간 리셋 전까지" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + "회",
   rowSlotsTip: (left, total, afterActive) => afterActive
     ? "이번 5시간 소진 후 " + left + "회 남음 / 주간 총 " + total + "회분"
     : left + "회 남음 / 주간 총 " + total + "회분",
   rulerStatus: s => ({
-    insufficient: "주간 눈금: 관측 축적 중 (표시할 변화량 부족)",
-    inconsistent: "주간 눈금: 구간 비율 불일치로 보류",
-    ambiguous: "주간 눈금: 창 구성이 모호해 보류",
-    unavailable: "주간 눈금: 현재 창 정보 없음",
-    unpaired: "주간 눈금: 짝지을 5시간 창 없음",
-  }[s] || "주간 눈금: 아직 측정되지 않음"),
-  observedAgo: x => "관측 " + x,
-  weakRulerNote: "반올림 오차로 주간 변화가 0일 수 있어 눈금은 표시하지 않아요.",
+    weak: "주간 눈금 보류 · 변화량 부족 (반올림 오차 범위 내)",
+    insufficient: "주간 눈금 보류 · 관측 축적 중",
+    inconsistent: "주간 눈금 보류 · 구간 비율 불일치",
+    ambiguous: "주간 눈금 보류 · 창 구성 모호",
+    unavailable: "주간 눈금 없음 · 현재 창 정보 없음",
+    unpaired: "주간 눈금 없음 · 짝지을 5시간 창 없음",
+  }[s] || "주간 눈금 없음 · 아직 측정되지 않음"),
   detailToggleLabel: (name, prelim) => name + " 활동 상세" + (prelim ? " (초기 추정)" : ""),
   activityMissing: "활동 데이터 없음",
   done: "완료",
@@ -315,7 +310,6 @@ const T = IS_KO ? {
   daysAgo: d => d + "일 전",
   pctLeft: p => p + "% 남음",
   usable: (p, early) => (early ? "주간 리셋 전까지 " : "") + "실사용 ≈" + p + "%",
-  blocked: "왼쪽의 어두운 부분은 주간 한도로 제한되는 5시간 잔량입니다.",
   balLeft: v => v + " 남음",
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
   resetSoon: "곧 재설정",
@@ -345,28 +339,23 @@ const T = IS_KO ? {
   running: n => "BG " + n,
   runningNA: "BG —",
   runningNATip: "Running BG count unavailable",
-  elapsed: (e, u) => e + "% of 5h elapsed" + (u == null ? "" : " · " + u + "% used"),
+  elapsed: e => e + "% of 5h elapsed",
   slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
-  slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (range " + lo + "–" + hi + "pp)",
-  prelimNote: "Wide range — narrows as more usage is observed",
-  allowance: "The outline shows one 5h allowance, capped at the weekly balance.",
-  slotNow: (a, s) => "this 5h " + a + " of " + s + "pp",
-  openedMeasured: (o, lo, hi) => "opened " + o + "% (" + lo + "–" + hi + "%)",
-  openedDerived: (o, lo, hi) => "estimated opening ~" + o + "% (" + lo + "–" + hi + "%)",
-  slotsLeft: n => n + " full 5h left",
+  slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
+  slotNow: (a, s) => "This 5h: " + a + " of " + s + "pp used",
+  limitedDetail: (early, range) => "Capped by weekly quota" + (early ? " until weekly reset" : "") + (range ? " (" + range + " usable)" : ""),
   rowSlots: (left, total, prelim) => (prelim ? "≈" : "") + left + "/" + total + " ×5h",
   rowSlotsTip: (left, total, afterActive) => afterActive
     ? left + " left after this 5h / " + total + " per week"
     : left + " left / " + total + " per week",
   rulerStatus: s => ({
+    weak: "Weekly ruler withheld · change within rounding error",
     insufficient: "Weekly ruler: gathering evidence",
-    inconsistent: "Weekly ruler: withheld (inconsistent segments)",
-    ambiguous: "Weekly ruler: withheld (ambiguous window layout)",
+    inconsistent: "Weekly ruler: inconsistent segments",
+    ambiguous: "Weekly ruler: ambiguous window layout",
     unavailable: "Weekly ruler: unavailable for current window",
     unpaired: "Weekly ruler: no paired 5h window",
   }[s] || "Weekly ruler: not yet measured"),
-  observedAgo: x => "Observed " + x,
-  weakRulerNote: "Rounding allows zero weekly change, so ruler ticks are hidden.",
   detailToggleLabel: (name, prelim) => name + " activity details" + (prelim ? " (preliminary estimate)" : ""),
   activityMissing: "Activity data unavailable",
   done: "Done",
@@ -378,7 +367,6 @@ const T = IS_KO ? {
   daysAgo: d => d + "d ago",
   pctLeft: p => p + "% left",
   usable: (p, early) => "≈" + p + "% usable" + (early ? " until weekly reset" : ""),
-  blocked: "The dimmed portion on the left shows 5h capacity limited by the weekly quota.",
   balLeft: v => v + " left",
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
   resetSoon: "Resetting soon",
@@ -607,13 +595,6 @@ function fmtBound(v, prelim) {
   return prelim ? String(Math.round(v)) : r1(v);
 }
 
-function fmtSlotsLeft(rem, r) {
-  const lo = rem / r.slotHigh, hi = rem / r.slotLow;
-  if (hi - lo <= 0.5) return "≈" + r1(rem / r.slotPct);
-  if (hi - lo <= 1.5) return r1(lo) + "–" + r1(hi);
-  return null;
-}
-
 function fmtRowSlots(a, w, rem, st, tr) {
   if (!num(rem)) return null;
   const r = weeklyEstimate(a, w, st);
@@ -750,22 +731,22 @@ function weeklyLimit(a, five, week, rem, r, st, tr) {
   const end = idle ? st.nowMs + FIVE_HOUR_S * 1000 : Date.parse(five.resetsAt);
   const early = Date.parse(week.resetsAt) < end;
   const bound = rate => r1(Math.min(left, 100 * rem / rate));
-  const range = isPreliminary(r) && rem > 0 ? " (" + bound(r.slotHigh) + "–" + bound(r.slotLow) + "%)" : "";
-  return { usable, label: tr.usable(r1(usable), early), range };
+  const range = isPreliminary(r) && rem > 0 ? bound(r.slotHigh) + "–" + bound(r.slotLow) + "%" : "";
+  return { usable, label: tr.usable(r1(usable), early), early, range };
 }
 
-// Build per-pool disclosure content (duration comparison, weekly bounds/opening, freshness).
-function poolDetail(a, pool, st, tr) {
+// Build per-row disclosure content so each bar shows only its own hidden details.
+function poolDetails(a, pool, st, tr) {
   const fresh = liveCard(a, st);
   const estimate = pool.week && weeklyEstimate(a, pool.week, st, true);
-  if (!fresh && !estimate) return null;
-  const lines = [];
+  if (!fresh && !estimate) return { five: null, week: null };
+  const fiveLines = [];
+  const weekLines = [];
   let prelim = false;
   let limit = null;
   if (fresh && pool.five) {
     const e = fiveHourElapsed(pool.five, st.nowMs);
-    const fUsed = usedPercent(pool.five);
-    if (e != null) lines.push(tr.elapsed(Math.round(e * 100), fUsed == null ? null : Math.round(fUsed)));
+    if (e != null) fiveLines.push(tr.elapsed(Math.round(e * 100)));
   }
   if (pool.week) {
     const wRem = pool.week.remainingPct ?? (pool.week.usedPct == null ? null : 100 - pool.week.usedPct);
@@ -773,37 +754,29 @@ function poolDetail(a, pool, st, tr) {
     const wUsed = rem == null ? null : 100 - rem;
     const r = rem != null ? estimate : null;
     if (r) {
-      prelim = isPreliminary(r);
-      // The balance uses the same snapshot as the weekly ruler, even while idle.
-      if (num(wRem) && wRem === rem) {
-        limit = weeklyLimit(a, pool.five, pool.week, rem, r, st, tr);
-        if (limit) lines.push(limit.label + limit.range + " · " + tr.blocked);
+      if (r.status === "weak") {
+        weekLines.push(tr.rulerStatus("weak"));
+      } else {
+        prelim = isPreliminary(r);
+        // The balance uses the same snapshot as the weekly ruler, even while idle.
+        if (num(wRem) && wRem === rem) {
+          limit = weeklyLimit(a, pool.five, pool.week, rem, r, st, tr);
+          if (limit) fiveLines.push(tr.limitedDetail(limit.early, limit.range));
+        }
+        const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
+        weekLines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
+        const slot = !fresh ? null : currentSlot(a, r, wUsed, st.nowMs);
+        if (slot && slot.tight) weekLines.push(tr.slotNow(r1(slot.actual), r1(r.slotPct)));
       }
-      const lo = fmtBound(r.slotLow, prelim), hi = fmtBound(r.slotHigh, prelim);
-      lines.push(prelim ? tr.slotPrelim(r1(r.slotPct), lo, hi) : tr.slotPrecise(r1(r.slotPct), lo, hi));
-      if (r.status === "weak") lines.push(tr.weakRulerNote);
-
-      const slot = !fresh || r.status === "weak" ? null : currentSlot(a, r, wUsed, st.nowMs);
-      if (r.status === "ok" && rem > 0 && !(slot && slot.tight)) lines.push(tr.allowance);
-      if (slot) {
-        const parts = [tr.slotNow(r1(slot.actual), r1(r.slotPct))];
-        const oFmt = slot.basis === "measured" ? tr.openedMeasured : tr.openedDerived;
-        parts.push(oFmt(r1(slot.opened), r1(slot.openedLow), r1(slot.openedHigh)));
-        lines.push(parts.join(" · "));
-      }
-      const left = r.status === "weak" ? null : fmtSlotsLeft(rem, r);
-      if (left) lines.push(tr.slotsLeft(left));
-      if (prelim) lines.push(tr.prelimNote);
-    } else {
+    } else if (fresh) {
       const rawRuler = rulerForWeekly(a, pool.week);
-      if (rawRuler && rawRuler.status) lines.push(tr.rulerStatus(rawRuler.status));
+      if (rawRuler && rawRuler.status) weekLines.push(tr.rulerStatus(rawRuler.status));
     }
   }
-  if (!lines.length) return null;
-  const obsIso = a.observedAt || a.successfulAt;
-  const obsTs = Date.parse(obsIso || "");
-  if (Number.isFinite(obsTs)) lines.push(tr.observedAgo(ago(Math.max(0, st.nowMs - obsTs), tr)));
-  return { lines, prelim, limit };
+  return {
+    five: fiveLines.length ? { lines: fiveLines, prelim: Boolean(limit && prelim), limit } : null,
+    week: weekLines.length ? { lines: weekLines, prelim, limit: null } : null,
+  };
 }
 
 function syncModeButtons() {
@@ -1047,13 +1020,12 @@ function render(doc) {
 
     const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
     const windows = displayWindows(a);
-    const poolByAnchor = new Map();
+    const rowDetails = new Map();
     if (activityOn) {
       for (const pool of accountPools(a, windows)) {
-        const detail = poolDetail(a, pool, actSt, T);
-        if (detail) for (const window of new Set([pool.five, pool.week].filter(Boolean))) {
-          poolByAnchor.set(window, { pool, detail });
-        }
+        const details = poolDetails(a, pool, actSt, T);
+        if (pool.five && details.five) rowDetails.set(pool.five, { pool, detail: details.five });
+        if (pool.week && details.week) rowDetails.set(pool.week, { pool, detail: details.week });
       }
     }
     for (const w of windows) {
@@ -1071,8 +1043,8 @@ function render(doc) {
         left.append(rs);
       }
       top.append(left);
-      const anchored = activityOn ? poolByAnchor.get(w) : null;
-      const limit = anchored && anchored.pool.five === w && anchored.detail.limit;
+      const anchored = activityOn ? rowDetails.get(w) : null;
+      const limit = anchored && anchored.detail.limit;
       const content = anchored ? el("div", "pool-hit") : row;
       const reported = rem == null ? "—" : T.pctLeft(Math.round(rem));
       const pct = el("span", "row-pct", limit ? null : reported);
