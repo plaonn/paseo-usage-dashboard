@@ -141,6 +141,18 @@
   .kv span:first-child { color: var(--dim); }
   .kv span:last-child { color: var(--fg); font-weight: 500; }
   .note { color: var(--dim); font-size: 13px; margin-top: 6px; }
+  .note.stale-note { color: var(--warning); }
+  .stale-card .plan { opacity: 0.72; }
+  .stale-body {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border);
+    opacity: 0.58;
+  }
+  .stale-body .row:first-child,
+  .stale-body .kv:first-child { margin-top: 0; }
+  .stale-body .bar i { background: var(--dim); }
+  .stale-body .row.reset-passed { opacity: 0.78; }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
   .seg .btn { border: 0; border-radius: 0; }
   .seg .btn + .btn { border-left: 1px solid var(--border); }
@@ -240,6 +252,7 @@
     .slot { border-color: CanvasText; }
     .act-detail { border-color: CanvasText; }
     .act-chip-btn { border-color: CanvasText; }
+    .stale-body { border-top-color: CanvasText; }
   }
   @media (max-width: 420px) {
     header { flex-wrap: wrap; }
@@ -351,6 +364,8 @@ const T = IS_KO ? {
   balLeft: v => v + " 남음",
   unavail: p => "사용량을 가져오지 못함" + (p ? " (" + p + ")" : ""),
   resetSoon: "곧 재설정",
+  resetPassed: s => "재설정 시각 지남 · " + s,
+  resetPassedNoTime: "재설정 시각 지남",
   limitReached: "한도에 도달함",
   mayHaveRunOut: "한도를 소진했을 수 있음",
   runsOutAt: s => s + "에 한도에 도달",
@@ -413,6 +428,8 @@ const T = IS_KO ? {
   balLeft: v => v + " left",
   unavail: p => "Usage unavailable" + (p ? " (" + p + ")" : ""),
   resetSoon: "Resetting soon",
+  resetPassed: s => "Reset passed · " + s,
+  resetPassedNoTime: "Reset passed",
   limitReached: "Limit reached",
   mayHaveRunOut: "May have run out",
   runsOutAt: s => "runs out " + s,
@@ -595,7 +612,7 @@ function snapMeters() {
 
 // Current observation of a live card; overlays never extrapolate past a reset.
 function liveCard(a, st) {
-  return st.present && a.status === "available" &&
+  return st.present && a.status === "available" && !a.cached &&
     isFresh(a.observedAt || a.successfulAt, st.nowMs, OBS_FRESH_MS);
 }
 
@@ -671,7 +688,7 @@ function validRuler(a, w, nowMs, allowWeak = false) {
 // A recently collected historical ratio survives provider inactivity.
 // Only a fresh provider observation may describe the active 5h slot.
 function weeklyEstimate(a, w, st, allowWeak = false) {
-  if (!st.present || a.status !== "available") return null;
+  if (!st.present || a.status !== "available" || a.cached) return null;
   if (!liveCard(a, st) && !(st.recentSnapshot &&
       isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity))) return null;
   return validRuler(a, w, st.nowMs, allowWeak);
@@ -756,7 +773,7 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
   const usageFresh = liveCard(a, st);
   // A clock marker needs a verified, unexpired window, not a fresh usage reading.
   const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
-  const e = st.present && a.status === "available" && dated ? fiveHourElapsed(w, st.nowMs) : null;
+  const e = st.present && a.status === "available" && !a.cached && dated ? fiveHourElapsed(w, st.nowMs) : null;
   const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
   if (!usageFresh && e == null && !r && !limit) return bar;
   const meter = el("div", "meter");
@@ -910,7 +927,7 @@ const ago = (ms, tr = T) => {
 function accountUpdatedAt(a) {
   if (!a) return null;
   if (a.status === "available") return a.successfulAt || a.fetchedAt || null;
-  return a.successfulAt || null;
+  return a.successfulAt || a.observedAt || null;
 }
 
 function fmtUpdatedTooltip(iso, nowMs, tr) {
@@ -936,14 +953,19 @@ function fmtPace(pace, nowMs, tr) {
   return null;
 }
 
-function fmtReset(iso, reached, pace, nowMs = Date.now()) {
+function fmtReset(iso, reached, pace, nowMs = Date.now(), stale = false) {
   const parts = [];
   if (iso) {
     const t = new Date(iso);
     const ms = t - nowMs;
     if (!isNaN(ms)) {
       if (ms <= 0) {
-        parts.push(T.resetSoon);
+        if (stale) {
+          const abs = fmtUpdatedTooltip(iso, nowMs, T);
+          parts.push(abs ? T.resetPassed(abs) : T.resetPassedNoTime);
+        } else {
+          parts.push(T.resetSoon);
+        }
       } else {
         const mins = Math.round(ms / 60000);
         const days = Math.floor(mins / 1440);
@@ -954,11 +976,13 @@ function fmtReset(iso, reached, pace, nowMs = Date.now()) {
       }
     }
   }
-  const paceLabel = fmtPace(pace, nowMs, T);
-  if (paceLabel) {
-    parts.push(paceLabel);
-  } else if (reached) {
-    parts.push(T.limitReached);
+  if (!stale) {
+    const paceLabel = fmtPace(pace, nowMs, T);
+    if (paceLabel) {
+      parts.push(paceLabel);
+    } else if (reached) {
+      parts.push(T.limitReached);
+    }
   }
   return parts.join(" · ");
 }
@@ -1075,7 +1099,12 @@ function render(doc) {
   if (activityOn && !actSt.present) meta.textContent += " · " + T.activityMissing;
 
   list.forEach((a, idx) => {
-    const card = el("div", "card");
+    const staleCard = a.status !== "available" || Boolean(a.cached);
+    const windows = displayWindows(a);
+    const balances = a.balances || [];
+    const details = a.details || [];
+    const hasBody = windows.length > 0 || balances.length > 0 || details.length > 0;
+    const card = el("div", staleCard && hasBody ? "card stale-card" : "card");
     const head = el("div", "card-head");
     const title = el("div", "card-title");
     const src = iconSrc(a.icon);
@@ -1152,13 +1181,13 @@ function render(doc) {
     card.append(head);
 
     if (a.status !== "available") {
-      card.append(el("div", "note", T.unavail(a.problem)));
+      card.append(el("div", hasBody ? "note stale-note" : "note", T.unavail(a.problem)));
     }
 
+    const body = staleCard && hasBody ? el("div", "stale-body") : card;
     const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
-    const windows = displayWindows(a);
     const rowDetails = new Map();
-    if (activityOn) {
+    if (activityOn && !staleCard) {
       for (const pool of accountPools(a, windows)) {
         const details = poolDetails(a, pool, actSt, T);
         if (pool.five && details.five) rowDetails.set(pool.five, { pool, detail: details.five });
@@ -1168,19 +1197,21 @@ function render(doc) {
     for (const w of windows) {
       const remaining = w.remainingPct ?? (w.usedPct == null ? null : 100 - w.usedPct);
       const rem = remaining == null ? null : Math.max(0, Math.min(100, remaining));
-      const row = el("div", "row");
+      const resetMs = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
+      const resetPassed = staleCard && Number.isFinite(resetMs) && resetMs <= now;
+      const row = el("div", resetPassed ? "row reset-passed" : "row");
       if (w.id && row.setAttribute) row.setAttribute("data-window-id", w.id);
       const top = el("div", "row-top");
       const left = el("span", "row-left");
       left.append(el("span", "row-label", w.label || w.id));
-      const slotSummary = activityOn ? fmtRowSlots(a, w, rem, actSt, T) : null;
+      const slotSummary = activityOn && !staleCard ? fmtRowSlots(a, w, rem, actSt, T) : null;
       if (slotSummary) {
         const rs = el("span", "row-slots", slotSummary.text);
         rs.title = slotSummary.tip;
         left.append(rs);
       }
       top.append(left);
-      const anchored = activityOn ? rowDetails.get(w) : null;
+      const anchored = activityOn && !staleCard ? rowDetails.get(w) : null;
       const limit = anchored && anchored.detail.limit;
       const content = anchored ? el("div", "pool-hit") : row;
       const reported = rem == null ? "—" : T.pctLeft(Math.round(rem));
@@ -1193,10 +1224,10 @@ function render(doc) {
       content.append(top);
 
       const bar = el("div", "bar");
-      const pace = usagePace(w, forecastAt, now);
+      const pace = staleCard ? null : usagePace(w, forecastAt, now);
       let tone = "";
       if (rem != null) {
-        tone = resolveTone(w, forecastAt, now, pace);
+        tone = staleCard ? "" : resolveTone(w, forecastAt, now, pace);
         const fill = el("i", tone === "danger" || tone === "warning" ? tone : "");
         fill.style.width = rem + "%";
         bar.append(fill);
@@ -1210,8 +1241,8 @@ function render(doc) {
         }
       }
 
-      content.append(activityOn ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
-      const subText = fmtReset(w.resetsAt, rem === 0, pace, now);
+      content.append(activityOn && !staleCard ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
+      const subText = fmtReset(w.resetsAt, rem === 0, pace, now, staleCard);
       if (subText) content.append(el("div", "sub", subText));
       if (anchored) {
         row.classList.add("has-pool-popup");
@@ -1241,23 +1272,24 @@ function render(doc) {
         };
         row.append(content, popup);
       }
-      card.append(row);
+      body.append(row);
     }
 
-    for (const b of a.balances || []) {
+    for (const b of balances) {
       const kv = el("div", "kv");
       kv.append(el("span", "", b.label));
       kv.append(el("span", "", T.balLeft(b.remaining)));
-      card.append(kv);
+      body.append(kv);
     }
 
-    for (const d of a.details || []) {
+    for (const d of details) {
       const kv = el("div", "kv");
       kv.append(el("span", "", d.label));
       kv.append(el("span", "", d.value));
-      card.append(kv);
+      body.append(kv);
     }
 
+    if (body !== card) card.append(body);
     app.append(card);
   });
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(snapMeters);

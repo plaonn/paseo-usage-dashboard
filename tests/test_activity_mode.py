@@ -697,6 +697,7 @@ class CollectorMainTests(unittest.TestCase):
                 json.dump([raw_account("claude", 10, int(time.time()))], f)
             out = os.path.join(d, "out.json")
             cfg = {"paseoBin": fake, "output": out, "stateFile": os.path.join(d, "push.json"),
+                   "lastKnownFile": os.path.join(d, "last_known.json"),
                    "activityStateFile": os.path.join(d, "act.json"), "heartbeatSeconds": 3600}
             cfg_path = os.path.join(d, "cfg.json")
             env = dict(os.environ, FAKE_USAGE=usage)

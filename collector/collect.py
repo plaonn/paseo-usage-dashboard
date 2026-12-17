@@ -15,9 +15,12 @@ from datetime import datetime, timezone
 CFG_DIR = os.path.expanduser("~/.config/paseo-usage")
 DEFAULT_CFG = os.path.join(CFG_DIR, "config.json")
 DEFAULT_STATE = os.path.join(CFG_DIR, "last_push.json")
+DEFAULT_LAST_KNOWN = os.path.join(CFG_DIR, "last_known.json")
 DEFAULT_ACTIVITY_STATE = os.path.join(CFG_DIR, "activity_samples.json")
 DEFAULT_ORDER = {"claude": 0, "codex": 1, "antigravity": 2}
 HEARTBEAT_SEC = 300
+LAST_KNOWN_VERSION = 1
+LAST_KNOWN_TTL_SEC = 7 * 86400    # keep last successful snapshot for one weekly cycle
 
 # Activity mode (aggregate only). Samples stay local; only derived numbers are published.
 ACTIVITY_VERSION = 2
@@ -665,6 +668,90 @@ def load_json(path):
         return {}
 
 
+def has_usage_data(acct):
+    return bool(acct.get("windows") or acct.get("balances") or acct.get("details"))
+
+
+def _last_known_ts(entry):
+    if not isinstance(entry, dict):
+        return None
+    ts = parse_iso(entry.get("successfulAt") or entry.get("observedAt"))
+    if ts is not None:
+        return ts
+    saved = entry.get("savedAt")
+    return float(saved) if type(saved) in (int, float) else None
+
+
+def apply_last_known(cfg, raw_accounts, sanitized, now):
+    """Persist sanitized snapshots of available pools and fill empty unavailable pools."""
+    ttl = int(cfg.get("lastKnownTtlSeconds", LAST_KNOWN_TTL_SEC))
+    if ttl <= 0:
+        return
+    path = os.path.expanduser(cfg.get("lastKnownFile") or DEFAULT_LAST_KNOWN)
+    try:
+        raw_state = load_json(path)
+    except (OSError, ValueError):
+        raw_state = {}
+    pools = raw_state.get("pools") if isinstance(raw_state, dict) and isinstance(raw_state.get("pools"), dict) else {}
+    pools = dict(pools)
+    refs = pool_refs(raw_accounts, sanitized)
+    changed = not (isinstance(raw_state, dict) and raw_state.get("v") == LAST_KNOWN_VERSION)
+
+    for acct in sanitized:
+        ref = refs.get(acct["key"])
+        if ref is None:
+            continue
+        if acct.get("status") == "available" and has_usage_data(acct):
+            succ = acct.get("successfulAt") or acct.get("fetchedAt")
+            obs_ts = parse_iso(succ or acct.get("observedAt"))
+            saved_at = obs_ts if obs_ts is not None and obs_ts <= now + FUTURE_SKEW_SEC else now
+            entry = {
+                "savedAt": saved_at,
+                "plan": acct.get("plan"),
+                "successfulAt": succ,
+                "observedAt": acct.get("observedAt"),
+                "windows": [dict(w) for w in (acct.get("windows") or []) if isinstance(w, dict)],
+                "balances": [dict(b) for b in (acct.get("balances") or []) if isinstance(b, dict)],
+                "details": [dict(d) for d in (acct.get("details") or []) if isinstance(d, dict)],
+            }
+            if pools.get(ref) != entry:
+                pools[ref] = entry
+                changed = True
+        elif acct.get("status") != "available" and not has_usage_data(acct):
+            entry = pools.get(ref)
+            if not isinstance(entry, dict) or not has_usage_data(entry):
+                continue
+            entry_ts = _last_known_ts(entry)
+            if entry_ts is None or not (-FUTURE_SKEW_SEC <= now - entry_ts <= ttl):
+                continue
+            if acct.get("plan") is None:
+                acct["plan"] = entry.get("plan")
+            if acct.get("successfulAt") is None:
+                acct["successfulAt"] = entry.get("successfulAt")
+            if acct.get("observedAt") is None:
+                acct["observedAt"] = entry.get("observedAt")
+            acct["windows"] = [dict(w) for w in (entry.get("windows") or []) if isinstance(w, dict)]
+            acct["balances"] = [dict(b) for b in (entry.get("balances") or []) if isinstance(b, dict)]
+            acct["details"] = [dict(d) for d in (entry.get("details") or []) if isinstance(d, dict)]
+            acct["cached"] = True
+
+    for ref in list(pools):
+        ts = _last_known_ts(pools[ref])
+        if ts is None or now - ts > ttl:
+            del pools[ref]
+            changed = True
+
+    if changed:
+        try:
+            atomic_write(
+                path,
+                json.dumps({"v": LAST_KNOWN_VERSION, "pools": pools}, separators=(",", ":")).encode(),
+                mode=0o600,
+            )
+        except OSError:
+            pass
+
+
 def atomic_write(path, data_bytes, mode=0o644):
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
@@ -700,8 +787,10 @@ def main():
         sys.exit("paseo failed: " + p.stderr[:200])
 
     raw = json.loads(p.stdout)
+    now = time.time()
     accounts = sanitize(raw)
-    activity = collect_activity(cfg, paseo_bin, raw, accounts, time.time())
+    apply_last_known(cfg, raw, accounts, now)
+    activity = collect_activity(cfg, paseo_bin, raw, accounts, now)
     # Digest covers top-level activity too: disabling it changes the digest so the next
     # run republishes without activity instead of waiting for the heartbeat, and the
     # minute `sampledAt` keeps the FG/BG running counts' freshness current (~60s cadence).
