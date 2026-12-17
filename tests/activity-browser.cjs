@@ -14,18 +14,18 @@ function doc(now) {
     resetsAt: iso(now + 50 * H), durationSeconds: 604800, tone: "ok"});
   return {generatedAt: iso(now), activity: {version: 2, sampledAt: iso(now)}, accounts: [
     {key: "claude", source: "claude", name: "Claude", plan: "Pro", status: "available", successfulAt: iso(now),
-      activity: {running: 2, ruler: {status: "ok", confidence: "precise", fiveHourId: "five_hour", weeklyId: "weekly",
+      activity: {running: 2, runningFg: 1, ruler: {status: "ok", confidence: "precise", fiveHourId: "five_hour", weeklyId: "weekly",
         slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
         slot: {openedPct: 27, openedLow: 26.5, openedHigh: 27.5, basis: "measured"}}},
       windows: [five("five_hour", "Session", 30, 3 * H), weekly("weekly", "Weekly", 30)]},
     {key: "codex", source: "codex", name: "Codex", plan: "plus", status: "available", successfulAt: iso(now),
-      activity: {running: 0, ruler: {status: "ok", confidence: "preliminary", fiveHourId: "five_hour", weeklyId: "weekly",
+      activity: {running: 0, runningFg: 0, ruler: {status: "ok", confidence: "preliminary", fiveHourId: "five_hour", weeklyId: "weekly",
         slotPct: 10, slotLow: 4.762, slotHigh: 15.789,
         slot: {openedPct: 20, openedLow: 19.42, openedHigh: 20.5, basis: "measured"}}},
       windows: [five("five_hour", "5-hour", 20, 4 * H), weekly("weekly", "Weekly", 22)]},
     // Reversed AGY provider order (live shape): gemini-weekly, gemini-5h, 3p-weekly, 3p-5h
     {key: "antigravity", source: "antigravity", name: "Antigravity", status: "available", successfulAt: iso(now),
-      activity: {running: 0, rulers: [
+      activity: {running: 0, runningFg: 0, rulers: [
         {status: "ok", confidence: "precise", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly",
          slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
          slot: {openedPct: 12, openedLow: 11.5, openedHigh: 12.5, basis: "measured"}},

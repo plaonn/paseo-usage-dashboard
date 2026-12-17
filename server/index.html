@@ -247,7 +247,7 @@
 const STALE_MIN = 20;
 const ORDER_KEY = "paseo-usage-order";
 const MODE_KEY = "paseo-usage-mode";
-const RUNNING_FRESH_MS = 180000;   // BG count: ~60s collector; stale after ~2-3 missed polls
+const RUNNING_FRESH_MS = 180000;   // FG/BG counts: ~60s collector; stale after ~2-3 missed polls
 const OBS_FRESH_MS = 1200000;      // activity overlays need a recent observation (aligned with 20m stale threshold)
 const FIVE_HOUR_S = 18000;
 const WEEK_S = 604800;
@@ -279,9 +279,10 @@ const T = IS_KO ? {
   loadErr: "데이터를 불러오지 못함",
   order: "순서",
   modeActivity: "활동",
-  running: n => "BG " + n + "개",
-  runningNA: "BG —",
-  runningNATip: "실행 중인 BG 수를 확인할 수 없음",
+  running: (fg, bg) => "FG " + fg + " · BG " + bg,
+  runningBgOnly: n => "BG " + n + "개",
+  runningNA: "FG/BG —",
+  runningNATip: "실행 중인 FG/BG 수를 확인할 수 없음",
   elapsed: e => "5시간 중 " + e + "% 경과",
   slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
   slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
@@ -336,9 +337,10 @@ const T = IS_KO ? {
   loadErr: "Failed to load usage data",
   order: "Order",
   modeActivity: "Activity",
-  running: n => "BG " + n,
-  runningNA: "BG —",
-  runningNATip: "Running BG count unavailable",
+  running: (fg, bg) => "FG " + fg + " · BG " + bg,
+  runningBgOnly: n => "BG " + n,
+  runningNA: "FG/BG —",
+  runningNATip: "Running FG/BG count unavailable",
   elapsed: e => e + "% of 5h elapsed",
   slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
   slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
@@ -417,8 +419,17 @@ function activityState(doc, nowMs) {
 }
 
 function fmtRunning(a, st, tr) {
-  const n = st.ok && a.activity ? a.activity.running : null;
-  if (Number.isInteger(n) && n >= 0) return { text: tr.running(n), na: false };
+  const act = st.ok && a.activity ? a.activity : null;
+  const bg = act ? act.running : null;
+  const hasFg = Boolean(act && Object.prototype.hasOwnProperty.call(act, "runningFg"));
+  const fg = hasFg ? act.runningFg : null;
+  if (Number.isInteger(bg) && bg >= 0) {
+    if (hasFg) {
+      if (Number.isInteger(fg) && fg >= 0) return { text: tr.running(fg, bg), na: false };
+      return { text: tr.runningNA, na: true };
+    }
+    return { text: tr.runningBgOnly(bg), na: false };
+  }
   return { text: tr.runningNA, na: true };
 }
 

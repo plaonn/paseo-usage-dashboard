@@ -86,9 +86,9 @@ examples/
 
 ## 활동 모드
 
-헤더의 `Paseo | 활동` 전환(브라우저별로 기억)으로 기본 화면 대신 집계된 활동 화면을 볼 수 있습니다. 카드마다 해당 provider로 지금 실행 중인 로컬 Paseo **백그라운드(BG)** 에이전트 수(`BG n개`)를, 시작된 5시간 창마다 경과 시간 비율을, 주간 막대에는 5시간 1회분의 주간 사용량 간격 눈금을 보여 줍니다.
+헤더의 `Paseo | 활동` 전환(브라우저별로 기억)으로 기본 화면 대신 집계된 활동 화면을 볼 수 있습니다. 카드마다 해당 provider로 지금 실행 중인 로컬 Paseo **포그라운드(FG)·백그라운드(BG)** 에이전트 수(`FG f · BG b`)를, 시작된 5시간 창마다 경과 시간 비율을, 주간 막대에는 5시간 1회분의 주간 사용량 간격 눈금을 보여 줍니다.
 
-- BG 수는 로컬 데몬에 대한 읽기 전용 `paseo ls --global --background --json`과 `paseo workspace ls --background --json`으로 최대 `activitySampleSeconds`(기본 60초)마다 샘플링합니다. 상태가 `running`이고 provider가 정확히 일치하며, 에이전트 자체의 `background` 또는 소속 워크스페이스의 `background`가 true인 에이전트만 셉니다. 포그라운드 에이전트는 제외합니다(`backgroundWork`는 쓰지 않음). 분류할 수 없는 실행 에이전트가 있거나 조회가 실패하거나 한 provider에 풀이 여러 개면 추측하지 않고 "확인 불가"로 표시합니다. 샘플이 약 3분 넘게 지나면 현재 값으로 표시하지 않습니다.
+- FG/BG 수는 로컬 데몬에 대한 읽기 전용 `paseo ls --global --background --json`과 `paseo workspace ls --background --json`으로 최대 `activitySampleSeconds`(기본 60초)마다 샘플링합니다. 상태가 `running`이고 provider가 정확히 일치하는 에이전트를 대상으로, 에이전트 자체의 `background` 또는 소속 워크스페이스의 `background`가 true이면 BG로, 둘 다 명시적으로 false이면 FG로 분류합니다(`backgroundWork`는 쓰지 않음). 분류할 수 없는 실행 에이전트가 있거나 조회가 실패하거나 한 provider에 풀이 여러 개면 추측하지 않고 "확인 불가"로 표시합니다. 샘플이 약 3분 넘게 지나면 현재 값으로 표시하지 않습니다.
 - **5시간 경과 기준선**: 5시간 막대(`durationSeconds` 18000, 5시간 이내 미래의 `resetsAt`)에 경과 시간 ÷ 5시간 표식을 둡니다(예측이 아님). 재설정 시각이 없거나 이미 지났거나, provider를 사용할 수 없거나 관측이 10분을 넘기면 표시하지 않습니다(새 창을 가정하지 않음).
 - **주간 눈금**: "5시간 1회분당 주간 %p" 비율을 측정했을 때만 표시하며 가정하지 않습니다(10:1 고정값 없음). 수집기는 5시간 창과 주간 창이 정확히 하나씩인 풀과, 검증된 provider+창 ID 쌍(현재 Antigravity의 `gemini-5h`/`gemini-weekly`, `3p-5h`/`3p-weekly`, 각각 독립 추적; 표시 순서는 [docs/usage-window-display.md](docs/usage-window-display.md) 기준)에 대해 (플랜, 5시간 재설정, 주간 재설정) 구간마다 첫·마지막 짝 관측만 로컬에 보관합니다. 매핑되지 않거나 알 수 없는 다중 창 형태는 억제합니다. 사용량 감소, 100% 포화, 플랜 변경, 다른 재설정 구간은 이어 붙이지 않습니다. 정수 보고값은 ±0.5%p로 보며, 유효한 단일 짝 비교라도 하한이 양수이고 구간이 일관되면 점선 눈금과 `≈` 표식의 **초기 추정(`preliminary`)**으로 표시하고, 측정된 5시간 변화가 50%p 이상이고 반올림 범위가 ±12.5% 이내에 들면 실선 **정밀(`precise`)** 눈금으로 전환합니다. 분모 0, 주간 변화 없음, 모순된 구간은 보류합니다.
 - **미사용 및 이상치 처리** — 5시간 잔량이 100%라면 초기화 시각이 없어도 기존 주간 눈금을 유지하며 현재 구간은 표시하지 않습니다. 수집기는 사용량 급감으로 제외한 첫 관측값을 로컬에 저장합니다. 정상 기록만으로 눈금을 계산하기 어렵고 측정값이 서로 일치할 때만 급감 직전까지의 기록을 잠정치 계산에 사용합니다.
@@ -96,7 +96,7 @@ examples/
 - **주간 1회분 표시** — 5시간 1회분을 추정할 수 있으면 밝은 채움과 실선 테두리로 표시합니다. 시작점을 확인할 수 없으면 주간 잔량 끝에 맞춰 표시하고 남은 횟수에서 차감하지 않습니다. 유효한 5시간 시계가 있을 때만 경과선을 그립니다.
 - **현재 5시간 구간 흔적과 바별 상세 팝업**: 닫힌 활동 행은 깔끔하게 유지합니다(기본 라벨, 남은 %, 막대 표식, 초기 추정 시 `≈`). 행을 클릭·탭하면 해당 바에 숨겨진 정보만 짧게 표시합니다(기본 닫힘). 5시간 행은 경과 비율과 주간 한도 제한 여부(필요 시 주간 리셋 선행·초기 추정 범위 포함)를, 주간 행은 5시간 1회분 추정치와 하한–상한 범위 및 측정된 이번 5시간 사용량(눈금 보류 시 사유 1줄)을 보여 줍니다. 카드나 행에 이미 표시된 값과 정적 범례는 반복하지 않으며, 소진 시각은 주장하지 않습니다.
 - 관측 기록은 `~/.config/paseo-usage/activity_samples.json`(권한 600, 불투명 키, 구간 끝점만, 풀당 최대 80개 또는 14일)에만 저장합니다. 버전 1의 15분 기록은 삭제합니다.
-- 공개되는 값은 파생 값뿐입니다: `accounts[].activity = {running, ruler}`(검증된 다중 쌍 풀은 `{running, rulers: [...]}`)(각 눈금은 `{status}`(다중 쌍 목록에서는 `{fiveHourId, weeklyId}` 포함) 또는 `{status: "ok", confidence: "preliminary"|"precise", fiveHourId, weeklyId, slotPct, slotLow, slotHigh, slot?: {openedPct, openedLow, openedHigh, basis}}`)와 최상위 `activity = {version: 2, sampledAt(분 단위)}`. 에이전트 이름·ID·프로젝트·워크스페이스나 원시 기록은 내보내지 않습니다. 이 필드가 없는 예전 스냅샷도 그대로 표시됩니다.
+- 공개되는 값은 파생 값뿐입니다: `accounts[].activity = {running, runningFg, ruler}`(검증된 다중 쌍 풀은 `{running, runningFg, rulers: [...]}`, 여기서 `running`은 BG 수·`runningFg`는 FG 수)(각 눈금은 `{status}`(다중 쌍 목록에서는 `{fiveHourId, weeklyId}` 포함) 또는 `{status: "ok", confidence: "preliminary"|"precise", fiveHourId, weeklyId, slotPct, slotLow, slotHigh, slot?: {openedPct, openedLow, openedHigh, basis}}`)와 최상위 `activity = {version: 2, sampledAt(분 단위)}`. 에이전트 이름·ID·프로젝트·워크스페이스나 원시 기록은 내보내지 않습니다. 이 필드가 없는 예전 스냅샷도 그대로 표시됩니다.
 - `config.json`에 `"activity": false`로 끌 수 있으며, 다음 수집 실행에서 활동 필드 없이 다시 게시됩니다. 켜져 있는 동안에는 분 단위 `sampledAt`이 바뀌므로 스냅샷이 약 1분마다 다시 기록됩니다(provider 추가 호출 없음).
 
 ## 환경 변수 (`server/server.py`)

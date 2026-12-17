@@ -22,7 +22,7 @@ HEARTBEAT_SEC = 300
 # Activity mode (aggregate only). Samples stay local; only derived numbers are published.
 ACTIVITY_VERSION = 2
 ACTIVITY_SAMPLE_SEC = 60          # local `paseo ls` cadence, independent of usage heartbeat
-RUNNING_FRESH_SEC = 180           # BG count: ~60s cadence, so >~3 missed polls is no longer live
+RUNNING_FRESH_SEC = 180           # FG/BG counts: ~60s cadence, so >~3 missed polls is no longer live
 FUTURE_SKEW_SEC = 60              # timestamps further in the future are rejected
 RESET_TOLERANCE_SEC = 120         # resetsAt jitter still counts as the same accounting window
 FIVE_HOUR_SEC = 5 * 3600
@@ -169,23 +169,25 @@ def classify_background(agent, workspace_bg):
 
 
 def count_running(snapshot, raw_accounts, sanitized):
-    """Count running BG agents per pool by exact provider == sourceId.
+    """Count running BG and FG agents per pool by exact provider == sourceId.
 
-    Returns {sanitized_key: int|None}. None means unavailable: listing failed, the
-    provider has several pools (mapping would be a guess), or a running agent of that
-    provider cannot be classified BG/FG. 0 is a real zero. Running FG agents are ignored.
+    Returns ({sanitized_key: int|None}, {sanitized_key: int|None}) for (bg, fg).
+    None means unavailable: listing failed, the provider has several pools
+    (mapping would be a guess), or a running agent of that provider cannot be
+    classified BG/FG. 0 is a real zero.
     """
     per_source = {}
     for a in sanitized:
         per_source[a["source"]] = per_source.get(a["source"], 0) + 1
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("agents"), list) \
             or not isinstance(snapshot.get("workspaces"), list):
-        return {a["key"]: None for a in sanitized}
+        na = {a["key"]: None for a in sanitized}
+        return na, dict(na)
     workspace_bg = {}
     for w in snapshot["workspaces"]:
         if isinstance(w, dict) and isinstance(w.get("workspaceId"), str) and isinstance(w.get("background"), bool):
             workspace_bg[w["workspaceId"]] = w["background"]
-    bg, unknown = {}, set()
+    bg, fg, unknown = {}, {}, set()
     for ag in snapshot["agents"]:
         if not isinstance(ag, dict) or ag.get("status") != "running":
             continue
@@ -195,11 +197,15 @@ def count_running(snapshot, raw_accounts, sanitized):
             unknown.add(prov)
         elif kind:
             bg[prov] = bg.get(prov, 0) + 1
-    out = {}
+        else:
+            fg[prov] = fg.get(prov, 0) + 1
+    bg_out, fg_out = {}, {}
     for a in sanitized:
         src = a["source"]
-        out[a["key"]] = None if per_source[src] != 1 or src in unknown else bg.get(src, 0)
-    return out
+        unavailable = per_source[src] != 1 or src in unknown
+        bg_out[a["key"]] = None if unavailable else bg.get(src, 0)
+        fg_out[a["key"]] = None if unavailable else fg.get(src, 0)
+    return bg_out, fg_out
 
 
 def _paseo_json(paseo_bin, args):
@@ -545,10 +551,13 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     return out
 
 
-def build_activity(state, refs, running, sanitized, now, sampled_at):
+def build_activity(state, refs, running, running_fg, sanitized, now, sampled_at):
     """Attach only derived, aggregate fields to each sanitized account."""
     for acct in sanitized:
-        entry = {"running": running.get(acct["key"])}
+        entry = {
+            "running": running.get(acct["key"]),
+            "runningFg": running_fg.get(acct["key"]),
+        }
         if acct.get("status") != "available":
             entry["ruler"] = {"status": "unavailable"}
         else:
@@ -584,19 +593,22 @@ def collect_activity(cfg, paseo_bin, raw_accounts, sanitized, now, agents_fn=lis
     state = load_json(path) or {}
     cadence = int(cfg.get("activitySampleSeconds", ACTIVITY_SAMPLE_SEC))
     last = state.get("running") or {}
-    if last.get("at") and 0 <= now - last["at"] < cadence:
-        running, sampled_at = last.get("counts") or {}, last["at"]
+    if last.get("at") and "fgCounts" in last and 0 <= now - last["at"] < cadence:
+        running = last.get("counts") or {}
+        running_fg = last.get("fgCounts") or {}
+        sampled_at = last["at"]
     else:
         agents = agents_fn(paseo_bin)
-        running = count_running(agents, raw_accounts, sanitized)
+        running, running_fg = count_running(agents, raw_accounts, sanitized)
         sampled_at = now if agents is not None else last.get("at")
         if agents is not None:
-            state["running"] = {"at": now, "counts": running}
+            state["running"] = {"at": now, "counts": running, "fgCounts": running_fg}
     refs = pool_refs(raw_accounts, sanitized)
     record_pairs(state, refs, sanitized, now)
     if sampled_at is None or not (-FUTURE_SKEW_SEC <= now - sampled_at <= RUNNING_FRESH_SEC):
         running = {a["key"]: None for a in sanitized}
-    meta = build_activity(state, refs, running, sanitized, now, sampled_at)
+        running_fg = {a["key"]: None for a in sanitized}
+    meta = build_activity(state, refs, running, running_fg, sanitized, now, sampled_at)
     try:
         atomic_write(path, json.dumps(state, separators=(",", ":")).encode(), mode=0o600)
     except OSError:
@@ -651,7 +663,7 @@ def main():
     activity = collect_activity(cfg, paseo_bin, raw, accounts, time.time())
     # Digest covers top-level activity too: disabling it changes the digest so the next
     # run republishes without activity instead of waiting for the heartbeat, and the
-    # minute `sampledAt` keeps the BG running count's freshness current (~60s cadence).
+    # minute `sampledAt` keeps the FG/BG running counts' freshness current (~60s cadence).
     digest = hashlib.sha256(
         json.dumps({"accounts": accounts, "activity": activity}, separators=(",", ":"), sort_keys=True).encode()
     ).hexdigest()
