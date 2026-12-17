@@ -226,7 +226,7 @@ class LastKnownCollectorTests(unittest.TestCase):
         saved = json.loads(read(self.last_known))
         self.assertEqual(len(saved["pools"]), 1)
 
-    def test_cached_windows_never_enter_activity_segments_or_rulers_while_running_stays_live(self):
+    def test_cached_windows_never_enter_activity_segments_but_keep_historical_ruler_without_slot(self):
         agents = {
             "agents": [
                 {"id": "ag-1", "provider": "claude/claude-opus-5-5", "thinking": "high",
@@ -234,15 +234,20 @@ class LastKnownCollectorTests(unittest.TestCase):
             ],
             "workspaces": [{"workspaceId": "ws-1", "background": False}],
         }
-        # First poll: available -> populates both last_known and activity segment
-        raw1 = [raw_available(observed=T0, five_used=20, weekly_used=40)]
-        accts1 = collect.sanitize(raw1)
-        collect.apply_last_known(self.cfg, raw1, accts1, T0)
-        collect.collect_activity(self.cfg, "paseo", raw1, accts1, T0, agents_fn=lambda _b: agents)
+        five_reset = T0 + 4 * 3600
+        week_reset = T0 + 3 * 86400
+        # Learn a ratio over two live observations (+60pp 5h, +12pp weekly -> 20pp/slot)
+        for i, (fu, wu) in enumerate(((10, 20), (70, 32))):
+            t = T0 + i * 600
+            raw = [raw_available(observed=t, five_used=fu, weekly_used=wu,
+                                 five_reset=five_reset, weekly_reset=week_reset)]
+            accts = collect.sanitize(raw)
+            collect.apply_last_known(self.cfg, raw, accts, t)
+            collect.collect_activity(self.cfg, "paseo", raw, accts, t, agents_fn=lambda _b: agents)
         act_before = json.loads(read(self.activity_state))["pairs"]
 
-        # Second poll: unavailable (cached windows restored)
-        t2 = T0 + 120
+        # Next poll: unavailable (cached windows restored) while weekly reset is still in future
+        t2 = T0 + 5 * 3600  # 5h reset passed, weekly reset still ahead
         raw2 = [raw_unavailable(fetched=t2)]
         accts2 = collect.sanitize(raw2)
         collect.apply_last_known(self.cfg, raw2, accts2, t2)
@@ -251,12 +256,24 @@ class LastKnownCollectorTests(unittest.TestCase):
 
         self.assertTrue(accts2[0]["cached"])
         self.assertEqual(act_after, act_before)
-        self.assertEqual(accts2[0]["activity"]["ruler"], {"status": "unavailable"})
+        ruler = accts2[0]["activity"]["ruler"]
+        self.assertEqual(ruler["status"], "ok")
+        self.assertAlmostEqual(ruler["slotPct"], 20.0, places=2)
+        self.assertNotIn("slot", ruler)
         self.assertEqual(accts2[0]["activity"]["runningFg"], 1)
         self.assertEqual(accts2[0]["activity"]["running"], 0)
         self.assertEqual(accts2[0]["activity"]["runningDetails"], [
             {"kind": "fg", "count": 1, "model": "claude-opus-5-5", "thinking": "high"},
         ])
+
+        # After weekly reset passes -> historical ruler becomes unavailable
+        t3 = week_reset + 60
+        raw3 = [raw_unavailable(fetched=t3)]
+        accts3 = collect.sanitize(raw3)
+        collect.apply_last_known(self.cfg, raw3, accts3, t3)
+        collect.collect_activity(self.cfg, "paseo", raw3, accts3, t3, agents_fn=lambda _b: agents)
+        self.assertTrue(accts3[0]["cached"])
+        self.assertEqual(accts3[0]["activity"]["ruler"], {"status": "unavailable"})
 
     def test_main_publishes_cached_snapshot_on_transition_to_unavailable(self):
         fake = os.path.join(self.dir, "paseo")
@@ -300,7 +317,7 @@ class LastKnownCollectorTests(unittest.TestCase):
         self.assertEqual(acct2["successfulAt"], iso(now_s))
         self.assertEqual(len(acct2["windows"]), 2)
         self.assertEqual(acct2["activity"]["runningFg"], 1)
-        self.assertEqual(acct2["activity"]["ruler"], {"status": "unavailable"})
+        self.assertEqual(acct2["activity"]["ruler"], {"status": "insufficient"})
 
 
 RENDER_HARNESS = r"""
@@ -346,7 +363,7 @@ const doc = {
   generatedAt: _iso(_now),
   activity: {version: 2, sampledAt: _iso(_now - 30000)},
   accounts: [
-    // 0: unavailable with cached snapshot (one passed 5h reset, one future weekly reset with aggressive pace)
+    // 0: unavailable with cached snapshot (passed 5h reset, future weekly reset with pace + learned ruler)
     {
       key: "claude", source: "claude", name: "Claude", plan: "Pro",
       status: "unavailable", problem: "expired", cached: true,
@@ -356,7 +373,9 @@ const doc = {
       activity: {
         running: 0, runningFg: 1,
         runningDetails: [{kind: "fg", count: 1, model: "claude-opus-5-5", thinking: "high"}],
-        ruler: {status: "unavailable"},
+        ruler: {status: "ok", confidence: "precise", fiveHourId: "five_hour", weeklyId: "weekly",
+                slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
+                slot: {openedPct: 80, openedLow: 79.5, openedHigh: 80.5, basis: "measured"}},
       },
       windows: [
         {id: "five_hour", label: "5-hour", usedPct: 60, remainingPct: 40,
@@ -375,21 +394,22 @@ const doc = {
       activity: {running: 0, runningFg: 0, runningDetails: [], ruler: {status: "unavailable"}},
       windows: [], balances: [], details: [],
     },
-    // 2: defensive case: status=available but cached=true still suppresses activity overlays & pace
+    // 2: unavailable with cached snapshot where 5h has NOT reset yet and weekly caps 5h
     {
       key: "antigravity", source: "antigravity", name: "Antigravity", plan: null,
-      status: "available", cached: true,
-      fetchedAt: _iso(_now), successfulAt: _iso(_now - 5 * 60000), observedAt: _iso(_now - 5 * 60000),
+      status: "unavailable", problem: "expired", cached: true,
+      fetchedAt: _iso(_now), successfulAt: _iso(_now - 15 * 60000), observedAt: _iso(_now - 15 * 60000),
       activity: {
         running: 0, runningFg: 0, runningDetails: [],
         rulers: [{status: "ok", confidence: "precise", fiveHourId: "gemini-5h", weeklyId: "gemini-weekly",
-                  slotPct: 20, slotLow: 19.2, slotHigh: 20.8}],
+                  slotPct: 20, slotLow: 19.2, slotHigh: 20.8,
+                  slot: {openedPct: 80, openedLow: 79.5, openedHigh: 80.5, basis: "measured"}}],
       },
       windows: [
-        {id: "gemini-5h", label: "Gemini · 5h", usedPct: 40, remainingPct: 60,
+        {id: "gemini-5h", label: "Gemini · 5h", usedPct: 20, remainingPct: 80,
          resetsAt: _iso(_now + 2 * H), durationSeconds: 18000, tone: "warning"},
-        {id: "gemini-weekly", label: "Gemini · Weekly", usedPct: 50, remainingPct: 50,
-         resetsAt: _iso(_now + 48 * H), durationSeconds: 604800, tone: "warning"},
+        {id: "gemini-weekly", label: "Gemini · Weekly", usedPct: 96, remainingPct: 4,
+         resetsAt: _iso(_now + 48 * H), durationSeconds: 604800, tone: "danger"},
       ],
     },
   ],
@@ -418,10 +438,14 @@ const summary = cards.map(card => {
       return {
         rowClass: r.className,
         id: r.attrs["data-window-id"] ?? null,
-        pct: rAll.find(n => n.className === "row-pct")?.textContent ?? null,
+        pct: rAll.find(n => n.className === "row-pct")?.textContent || rAll.filter(n => n.className === "reported" || n.className === "usable").map(n => n.textContent).join("") || null,
+        slots: rAll.find(n => n.className === "row-slots")?.textContent ?? null,
         fillClass: fill?.className ?? null,
         fillWidth: fill?.style.width ?? null,
         sub: rAll.find(n => n.className === "sub")?.textContent ?? null,
+        hasPace: rAll.some(n => n.className.split(/\s+/).includes("pace")),
+        hasSlot: rAll.some(n => n.className.split(/\s+/).includes("slot")),
+        hasStripe: rAll.some(n => n.className.split(/\s+/).includes("stripe")),
       };
     }),
     overlayCount: all.filter(n => n.className.split(/\s+/).some(c =>
@@ -450,6 +474,8 @@ class LastKnownRenderTests(unittest.TestCase):
         self.assertIn(".note.stale-note { color: var(--warning); }", self.html)
         self.assertIn(".stale-body {", self.html)
         self.assertIn(".stale-body .bar i { background: var(--dim); }", self.html)
+        self.assertIn(".stale-body .bar i.slot-rem,", self.html)
+        self.assertIn(".stale-body .slot { border-color: #9ba1ad; }", self.html)
         self.assertIn(".stale-body .row.reset-passed { opacity: 0.78; }", self.html)
         self.assertIn(".stale-body { border-top-color: CanvasText; }", self.html)
 
@@ -467,13 +493,13 @@ class LastKnownRenderTests(unittest.TestCase):
                 self.assertEqual(c0["noteText"], "사용량을 가져오지 못함 (expired)")
                 self.assertTrue(c0["hasStaleBody"])
                 self.assertEqual(c0["bodyBalances"], [["Credits", "5 남음"]])
-                self.assertEqual(c0["overlayCount"], 0)
                 if mode == "activity":
                     self.assertEqual(c0["chip"], "FG 1 · BG 0")
                 else:
                     self.assertIsNone(c0["chip"])
+                    self.assertEqual(c0["overlayCount"], 0)
 
-                # Passed 5h window: reset-passed class, past-tense text (NOT "곧 재설정"), no tone class
+                # Passed 5h window: reset-passed class, past-tense text (NOT "곧 재설정"), no tone/pace marker
                 r5h, rwk = c0["rows"]
                 self.assertEqual(r5h["rowClass"], "row reset-passed")
                 self.assertEqual(r5h["pct"], "40% 남음")
@@ -481,15 +507,23 @@ class LastKnownRenderTests(unittest.TestCase):
                 self.assertEqual(r5h["fillWidth"], "40%")
                 self.assertTrue(r5h["sub"].startswith("재설정 시각 지남 · "), r5h["sub"])
                 self.assertNotIn("곧 재설정", r5h["sub"])
+                self.assertFalse(r5h["hasPace"])
+                self.assertFalse(r5h["hasStripe"])
 
-                # Future weekly window: normal reset countdown, NO pace forecast, no tone class
-                self.assertEqual(rwk["rowClass"], "row")
+                # Future weekly window: keeps pace forecast & monochrome fill; Activity keeps historical ruler & popup (no stripe)
+                self.assertEqual(rwk["rowClass"], "row has-pool-popup" if mode == "activity" else "row")
                 self.assertEqual(rwk["pct"], "2% 남음")
                 self.assertEqual(rwk["fillClass"], "")
                 self.assertEqual(rwk["fillWidth"], "2%")
                 self.assertIn("후 재설정", rwk["sub"])
-                self.assertNotIn("한도에 도달", rwk["sub"])
-                self.assertNotIn("소진했을 수 있음", rwk["sub"])
+                self.assertIn("에 한도에 도달", rwk["sub"])
+                self.assertFalse(rwk["hasStripe"])
+                if mode == "activity":
+                    self.assertEqual(rwk["slots"], "0.1/5회")
+                    self.assertTrue(rwk["hasSlot"])
+                else:
+                    self.assertIsNone(rwk["slots"])
+                    self.assertFalse(rwk["hasSlot"])
 
                 # Unavailable card with NO cached data stays plain
                 self.assertEqual(c1["cardClass"], "card")
@@ -497,13 +531,22 @@ class LastKnownRenderTests(unittest.TestCase):
                 self.assertEqual(c1["noteClass"], "note")
                 self.assertFalse(c1["hasStaleBody"])
                 self.assertEqual(c1["rows"], [])
+                self.assertEqual(c1["overlayCount"], 0)
 
-                # Defensive cached=true suppresses all activity overlays & tone
+                # Cached card with active 5h + weekly cap: keeps 5h pace & usable cap in Activity, never draws stripe
                 self.assertEqual(c2["cardClass"], "card stale-card")
                 self.assertTrue(c2["hasStaleBody"])
-                self.assertEqual(c2["overlayCount"], 0)
-                self.assertEqual(c2["rows"][0]["fillClass"], "")
-                self.assertEqual(c2["rows"][1]["fillClass"], "")
+                ag5h, agwk = c2["rows"]
+                self.assertEqual(ag5h["fillClass"], "")
+                self.assertEqual(agwk["fillClass"], "")
+                self.assertFalse(agwk["hasStripe"])
+                if mode == "activity":
+                    self.assertEqual(ag5h["pct"], "80% 남음 (≈20%)")
+                    self.assertTrue(ag5h["hasPace"])
+                    self.assertTrue(agwk["hasSlot"])
+                else:
+                    self.assertEqual(ag5h["pct"], "80% 남음")
+                    self.assertFalse(ag5h["hasPace"])
 
     def test_stale_card_rendering_en(self):
         cards = self.run_js("en-US", "activity")
@@ -511,13 +554,14 @@ class LastKnownRenderTests(unittest.TestCase):
         self.assertEqual(c0["updated"], "2h ago")
         self.assertEqual(c0["noteText"], "Usage unavailable (expired)")
         self.assertEqual(c0["chip"], "FG 1 · BG 0")
-        self.assertEqual(c0["overlayCount"], 0)
         r5h, rwk = c0["rows"]
         self.assertTrue(r5h["sub"].startswith("Reset passed · "), r5h["sub"])
         self.assertNotIn("Resetting soon", r5h["sub"])
         self.assertIn("Resets in", rwk["sub"])
-        self.assertNotIn("runs out", rwk["sub"])
-        self.assertNotIn("Limit reached", rwk["sub"])
+        self.assertIn("runs out", rwk["sub"])
+        self.assertEqual(rwk["slots"], "0.1/5 ×5h")
+        self.assertTrue(rwk["hasSlot"])
+        self.assertFalse(rwk["hasStripe"])
 
 
 if __name__ == "__main__":

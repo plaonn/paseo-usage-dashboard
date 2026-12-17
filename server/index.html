@@ -205,6 +205,16 @@
     background: #4f5563; opacity: 1; z-index: 1; }
   .bar i.stripe.warning { background: #595552; }
   .bar i.stripe.danger { background: #5c5052; }
+  .stale-body .bar i.slot-rem,
+  .stale-body .bar i.slot-rem.warning,
+  .stale-body .bar i.slot-rem.danger { background: #a8aeb9; }
+  .stale-body .bar i.stripe,
+  .stale-body .bar i.stripe.warning,
+  .stale-body .bar i.stripe.danger { background: #5a5f6b; }
+  .stale-body .slot { border-color: #9ba1ad; }
+  .stale-body .pace,
+  .stale-body .slot-pace { background: #c5cad4; }
+  .stale-body .act-detail { color: var(--fg); }
   .row.has-pool-popup, .card-head.has-pool-popup { position: relative; }
   .card-head .act-detail { z-index: 4; }
   .pool-hit { cursor: pointer; border-radius: 4px; }
@@ -688,7 +698,7 @@ function validRuler(a, w, nowMs, allowWeak = false) {
 // A recently collected historical ratio survives provider inactivity.
 // Only a fresh provider observation may describe the active 5h slot.
 function weeklyEstimate(a, w, st, allowWeak = false) {
-  if (!st.present || a.status !== "available" || a.cached) return null;
+  if (!st.present || (a.status !== "available" && !a.cached)) return null;
   if (!liveCard(a, st) && !(st.recentSnapshot &&
       isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity))) return null;
   return validRuler(a, w, st.nowMs, allowWeak);
@@ -773,7 +783,7 @@ function activityMeter(bar, a, w, remaining, st, tone = "", limit = null) {
   const usageFresh = liveCard(a, st);
   // A clock marker needs a verified, unexpired window, not a fresh usage reading.
   const dated = isFresh(a.observedAt || a.successfulAt, st.nowMs, Infinity);
-  const e = st.present && a.status === "available" && !a.cached && dated ? fiveHourElapsed(w, st.nowMs) : null;
+  const e = st.present && (a.status === "available" || a.cached) && dated ? fiveHourElapsed(w, st.nowMs) : null;
   const r = num(remaining) ? weeklyEstimate(a, w, st) : null;
   if (!usageFresh && e == null && !r && !limit) return bar;
   const meter = el("div", "meter");
@@ -955,12 +965,14 @@ function fmtPace(pace, nowMs, tr) {
 
 function fmtReset(iso, reached, pace, nowMs = Date.now(), stale = false) {
   const parts = [];
+  let resetPassed = false;
   if (iso) {
     const t = new Date(iso);
     const ms = t - nowMs;
     if (!isNaN(ms)) {
       if (ms <= 0) {
         if (stale) {
+          resetPassed = true;
           const abs = fmtUpdatedTooltip(iso, nowMs, T);
           parts.push(abs ? T.resetPassed(abs) : T.resetPassedNoTime);
         } else {
@@ -976,7 +988,7 @@ function fmtReset(iso, reached, pace, nowMs = Date.now(), stale = false) {
       }
     }
   }
-  if (!stale) {
+  if (!resetPassed) {
     const paceLabel = fmtPace(pace, nowMs, T);
     if (paceLabel) {
       parts.push(paceLabel);
@@ -1185,9 +1197,10 @@ function render(doc) {
     }
 
     const body = staleCard && hasBody ? el("div", "stale-body") : card;
+    const allowActivity = activityOn && (a.status === "available" || Boolean(a.cached));
     const forecastAt = a.observedAt || a.successfulAt || a.fetchedAt || null;
     const rowDetails = new Map();
-    if (activityOn && !staleCard) {
+    if (allowActivity) {
       for (const pool of accountPools(a, windows)) {
         const details = poolDetails(a, pool, actSt, T);
         if (pool.five && details.five) rowDetails.set(pool.five, { pool, detail: details.five });
@@ -1204,14 +1217,14 @@ function render(doc) {
       const top = el("div", "row-top");
       const left = el("span", "row-left");
       left.append(el("span", "row-label", w.label || w.id));
-      const slotSummary = activityOn && !staleCard ? fmtRowSlots(a, w, rem, actSt, T) : null;
+      const slotSummary = allowActivity ? fmtRowSlots(a, w, rem, actSt, T) : null;
       if (slotSummary) {
         const rs = el("span", "row-slots", slotSummary.text);
         rs.title = slotSummary.tip;
         left.append(rs);
       }
       top.append(left);
-      const anchored = activityOn && !staleCard ? rowDetails.get(w) : null;
+      const anchored = allowActivity ? rowDetails.get(w) : null;
       const limit = anchored && anchored.detail.limit;
       const content = anchored ? el("div", "pool-hit") : row;
       const reported = rem == null ? "—" : T.pctLeft(Math.round(rem));
@@ -1224,7 +1237,7 @@ function render(doc) {
       content.append(top);
 
       const bar = el("div", "bar");
-      const pace = staleCard ? null : usagePace(w, forecastAt, now);
+      const pace = usagePace(w, forecastAt, now);
       let tone = "";
       if (rem != null) {
         tone = staleCard ? "" : resolveTone(w, forecastAt, now, pace);
@@ -1235,13 +1248,13 @@ function render(doc) {
           // The right edge retreats as usage grows, just like the weekly slot.
           bar.className = "bar limited has-active-slot";
           if (limit.usable > 0) {
-            const active = el("i", "slot-rem " + fill.className);
+            const active = el("i", fill.className ? "slot-rem " + fill.className : "slot-rem");
             bar.append(pos(active, rem - limit.usable, limit.usable));
           }
         }
       }
 
-      content.append(activityOn && !staleCard ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
+      content.append(allowActivity ? activityMeter(bar, a, w, rem, actSt, tone, limit) : bar);
       const subText = fmtReset(w.resetsAt, rem === 0, pace, now, staleCard);
       if (subText) content.append(el("div", "sub", subText));
       if (anchored) {

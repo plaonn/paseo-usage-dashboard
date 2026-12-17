@@ -334,9 +334,9 @@ def card_observation(acct, now):
     return obs if obs is not None and obs <= now + FUTURE_SKEW_SEC else None
 
 
-def paired_point_for(acct, five, week, now, *, allow_idle=False):
-    """(obs, five, weekly, fu, wu, fr, wr) for one verified live pair, else None."""
-    if acct.get("status") != "available":
+def paired_point_for(acct, five, week, now, *, allow_idle=False, allow_cached=False):
+    """(obs, five, weekly, fu, wu, fr, wr) for one verified live (or cached) pair, else None."""
+    if acct.get("status") != "available" and not (allow_cached and acct.get("cached") is True):
         return None
     obs = card_observation(acct, now)
     if obs is None:
@@ -557,14 +557,17 @@ def _estimate_parts(parts, raw_checks):
     return (k, lo, hi, confidence), "ok"
 
 
-def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
+def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False, *, allow_cached=False):
     """Derived weekly ruler for one verified pair; only aggregate numbers, no history."""
     ids = [str(five["id"]), str(week["id"])]
     base = {"fiveHourId": five["id"], "weeklyId": week["id"]} if include_ids else {}
-    point = paired_point_for(acct, five, week, now, allow_idle=True)
+    point = paired_point_for(acct, five, week, now, allow_idle=True, allow_cached=allow_cached)
     if point is None:
         return {"status": "unavailable", **base}
     obs, five, week, fu, wu, fr, wr = point
+    is_cached = acct.get("status") != "available" or acct.get("cached") is True
+    if is_cached and wr <= now:
+        return {"status": "unavailable", **base}
     key = pair_storage_key(ref, acct, ids[0], ids[1])
     arch = state.get("pairs", {}).get(key) or {}
     if arch.get("ids") != ids:
@@ -577,8 +580,8 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     k, lo, hi, confidence = est
     out = {"status": status, "confidence": confidence, "fiveHourId": five["id"], "weeklyId": week["id"],
            "slotPct": round(100 * k, 3), "slotLow": round(100 * lo, 3), "slotHigh": round(100 * hi, 3)}
-    if status == "weak" or fu == 0:
-        return out  # No active slot on an idle or sliding clock.
+    if status == "weak" or fu == 0 or is_cached:
+        return out  # No active slot on an idle, sliding, or cached clock.
     seg = segs[-1] if segs else None
     if seg is not None and not seg.get("bad") and same_identity(seg, plan, fr, wr):
         _, af, aw = seg["a"]
@@ -600,18 +603,24 @@ def build_activity(state, refs, running, running_fg, running_details, sanitized,
             "runningFg": running_fg.get(acct["key"]),
             "runningDetails": running_details.get(acct["key"]),
         }
-        if acct.get("status") != "available":
+        if acct.get("status") != "available" and acct.get("cached") is not True:
             entry["ruler"] = {"status": "unavailable"}
         else:
+            allow_cached = acct.get("cached") is True
             resolved, status = resolve_window_pairs(acct)
             if not resolved:
                 entry["ruler"] = {"status": status}
             elif len(resolved) == 1:
                 five, week = resolved[0]
-                entry["ruler"] = build_pair_ruler(state, refs.get(acct["key"]), acct, five, week, now)
+                entry["ruler"] = build_pair_ruler(
+                    state, refs.get(acct["key"]), acct, five, week, now, allow_cached=allow_cached
+                )
             else:
                 entry["rulers"] = [
-                    build_pair_ruler(state, refs.get(acct["key"]), acct, five, week, now, include_ids=True)
+                    build_pair_ruler(
+                        state, refs.get(acct["key"]), acct, five, week, now,
+                        include_ids=True, allow_cached=allow_cached,
+                    )
                     for five, week in resolved
                 ]
         acct["activity"] = entry
