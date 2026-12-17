@@ -820,6 +820,13 @@ const docs = {
                     accounts: [{...acct, activity: {running: 0, runningFg: 1, runningDetails: [
                       {kind: "fg", count: 1},
                     ], ruler}}]},
+  mergedModelRun: {generatedAt: _iso(_now), activity: meta(_now - 60000),
+                   accounts: [{...acct, activity: {running: 3, runningFg: 2, runningDetails: [
+                     {kind: "fg", count: 1, model: "claude-opus-5-5", thinking: "high"},
+                     {kind: "bg", count: 2, model: "claude-opus-5-5", thinking: "high"},
+                     {kind: "fg", count: 1, model: "claude-sonnet-5-5", thinking: "medium"},
+                     {kind: "bg", count: 1, model: "claude-sonnet-5-5", thinking: "high"},
+                   ], ruler}}]},
   prelim: {generatedAt: _iso(_now), activity: meta(_now - 60000),
            accounts: [{...acct, windows: [five(20, 3 * H), weekly(22)], activity: {running: 1, ruler: prelimRuler}}]},
   weak: {generatedAt: _iso(_now), activity: meta(_now - 60000),
@@ -876,12 +883,20 @@ for (const [k, d] of Object.entries(docs)) {
   render(d);
   const cards = elements.get("app").children;
   const closed = cards.map(flatVisible);
-  const runToggles = cards.map(card => nodes(card).find(n => n.className === "act-chip act-chip-btn") || null);
+  const runToggles = cards.map(card => nodes(card).find(n => /\\bact-chip-btn\\b/.test(n.className)) || null);
   const runDetailsOpened = runToggles.map((btn, i) => {
     if (!btn) return null;
     btn.onclick();
     const pop = nodes(cards[i]).find(n => n.id === btn.attrs["aria-controls"] && !n.hidden);
-    const lines = pop ? (pop.children || []).map(c => c.textContent) : null;
+    const lines = pop ? (pop.children || []).map(c => {
+      if (/\\bact-run-row\\b/.test(c.className)) {
+        const model = nodes(c).find(x => x.className === "act-run-model")?.textContent || "";
+        const think = nodes(c).find(x => x.className === "act-run-think")?.textContent || "";
+        const counts = nodes(c).find(x => x.className === "act-run-counts")?.textContent || "";
+        return [model, think, counts].filter(Boolean).join(" | ");
+      }
+      return c.textContent;
+    }) : null;
     btn.onclick();
     return {lines, closedAfterSecondClick: Boolean(pop && pop.hidden), label: btn.attrs["aria-label"]};
   });
@@ -970,13 +985,23 @@ class ActivityRenderTests(unittest.TestCase):
         # Running model/thinking details stay hidden until the chip is clicked
         self.assertNotIn("claude-opus-5-5", closed_all)
         self.assertEqual(out["fresh"]["runDetailsOpened"][0]["lines"], [
-            "FG · claude-opus-5-5 (high) ×1",
-            "BG · claude-sonnet-5-5 (medium) ×2",
+            "claude-sonnet-5-5 | medium | BG 2",
+            "claude-opus-5-5 | high | FG 1",
         ])
         self.assertTrue(out["fresh"]["runDetailsOpened"][0]["closedAfterSecondClick"])
-        self.assertIsNone(out["fresh"]["runDetailsOpened"][1])
-        self.assertIsNone(out["badRunningDetails"]["runDetailsOpened"][0])
-        self.assertEqual(out["unknownModelRun"]["runDetailsOpened"][0]["lines"], ["FG · unknown model ×1"])
+        # Zero-running, unavailable, and mismatched/legacy chips consistently open explanatory popups
+        self.assertEqual(out["fresh"]["runDetailsOpened"][1]["lines"], ["No running agents"])
+        self.assertEqual(out["stale"]["runDetailsOpened"][0]["lines"], ["Running FG/BG count unavailable"])
+        self.assertEqual(out["partialRunning"]["runDetailsOpened"][0]["lines"], ["Running FG/BG count unavailable"])
+        self.assertEqual(out["badRunningDetails"]["runDetailsOpened"][0]["lines"], ["Running model/thinking details unavailable"])
+        self.assertEqual(out["bgOnlyLegacy"]["runDetailsOpened"][0]["lines"], ["Running model/thinking details unavailable"])
+        self.assertEqual(out["unknownModelRun"]["runDetailsOpened"][0]["lines"], ["unknown model | FG 1"])
+        # Same (model, thinking) merges FG + BG on one row; sorted by total desc, model asc, thinking level desc
+        self.assertEqual(out["mergedModelRun"]["runDetailsOpened"][0]["lines"], [
+            "claude-opus-5-5 | high | FG 1 · BG 2",
+            "claude-sonnet-5-5 | high | BG 1",
+            "claude-sonnet-5-5 | medium | FG 1",
+        ])
         # Inline weekly 5h slot balance (after consuming current active 5h): Claude (73-10)/10 = 6.3 / 10
         self.assertIn("|6.3/10 ×5h|", out["fresh"]["closed"][0])
         # Preliminary Codex: (80-10)/10 = 7 / 10 with approx prefix
@@ -1128,10 +1153,18 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertIn("|BG 2개|", out["bgOnlyLegacy"]["closed"][0])
         self.assertIn("|FG/BG —|", out["partialRunning"]["closed"][0])
         self.assertEqual(out["fresh"]["runDetailsOpened"][0]["lines"], [
-            "FG · claude-opus-5-5 (high) ×1",
-            "BG · claude-sonnet-5-5 (medium) ×2",
+            "claude-sonnet-5-5 | medium | BG 2",
+            "claude-opus-5-5 | high | FG 1",
         ])
-        self.assertEqual(out["unknownModelRun"]["runDetailsOpened"][0]["lines"], ["FG · 모델 미상 ×1"])
+        self.assertEqual(out["fresh"]["runDetailsOpened"][1]["lines"], ["실행 중인 에이전트 없음"])
+        self.assertEqual(out["stale"]["runDetailsOpened"][0]["lines"], ["실행 중인 FG/BG 수를 확인할 수 없음"])
+        self.assertEqual(out["badRunningDetails"]["runDetailsOpened"][0]["lines"], ["실행 중인 모델·추론 정보를 확인할 수 없음"])
+        self.assertEqual(out["unknownModelRun"]["runDetailsOpened"][0]["lines"], ["모델 미상 | FG 1"])
+        self.assertEqual(out["mergedModelRun"]["runDetailsOpened"][0]["lines"], [
+            "claude-opus-5-5 | high | FG 1 · BG 2",
+            "claude-sonnet-5-5 | high | BG 1",
+            "claude-sonnet-5-5 | medium | FG 1",
+        ])
         self.assertIn("|6.3/10회|", out["fresh"]["closed"][0])
         self.assertIn("|≈7/10회|", out["prelim"]["closed"][0])
         self.assertNotIn("경과", out["fresh"]["closed"][0])

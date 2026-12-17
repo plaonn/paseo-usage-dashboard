@@ -177,10 +177,18 @@ async function checkPixelRows(browser, density) {
       assert.equal(await runBtn.getAttribute("aria-expanded"), "true");
       assert.equal(await page.locator(".act-detail:visible").count(), 1);
       const runText = await page.locator(".card").nth(0).locator(".card-head .act-detail:visible").innerText();
-      assert(/FG · claude-opus-5-5 \(high\) ×1/.test(runText) && /BG · claude-sonnet-5-5 \(medium\) ×2/.test(runText), runText);
+      assert(/claude-sonnet-5-5[\s\S]*medium[\s\S]*BG 2/.test(runText) && /claude-opus-5-5[\s\S]*high[\s\S]*FG 1/.test(runText), runText);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.keyboard.press("Escape");
       assert.equal(await runBtn.getAttribute("aria-expanded"), "false");
+      assert.equal(await page.locator(".act-detail:visible").count(), 0);
+
+      // zero-running card chip also opens an explanatory popup
+      const idleRunBtn = page.locator(".card").nth(1).locator(".act-chip-btn");
+      await idleRunBtn.tap();
+      assert.equal(await idleRunBtn.getAttribute("aria-expanded"), "true");
+      assert.match(await page.locator(".card").nth(1).locator(".card-head .act-detail:visible").innerText(), /No running agents|실행 중인 에이전트 없음/);
+      await page.keyboard.press("Escape");
       assert.equal(await page.locator(".act-detail:visible").count(), 0);
 
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-activity.png"), fullPage: true});

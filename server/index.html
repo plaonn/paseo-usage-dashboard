@@ -216,6 +216,23 @@
   }
   .act-detail[hidden] { display: none; }
   .act-detail-line + .act-detail-line { margin-top: 3px; }
+  .act-run-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .act-run-row + .act-run-row { margin-top: 4px; }
+  .act-run-main {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .act-run-model { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+  .act-run-think { color: var(--dim); font-size: 11.5px; }
+  .act-run-counts { color: var(--dim); white-space: nowrap; flex: 0 0 auto; }
   @media (forced-colors: active) {
     .bar i.stripe { forced-color-adjust: none; opacity: 1; background: repeating-linear-gradient(115deg, CanvasText 0 2px, Canvas 2px 4px); }
     .cut { background: CanvasText; }
@@ -299,6 +316,8 @@ const T = IS_KO ? {
   runningBgOnly: n => "BG " + n + "개",
   runningNA: "FG/BG —",
   runningNATip: "실행 중인 FG/BG 수를 확인할 수 없음",
+  runningNone: "실행 중인 에이전트 없음",
+  runningDetailsNA: "실행 중인 모델·추론 정보를 확인할 수 없음",
   runningDetailLabel: (name, chip) => name + " 실행 중 상세 (" + chip + ")",
   unknownModel: "모델 미상",
   elapsed: e => "5시간 중 " + e + "% 경과",
@@ -359,6 +378,8 @@ const T = IS_KO ? {
   runningBgOnly: n => "BG " + n,
   runningNA: "FG/BG —",
   runningNATip: "Running FG/BG count unavailable",
+  runningNone: "No running agents",
+  runningDetailsNA: "Running model/thinking details unavailable",
   runningDetailLabel: (name, chip) => name + " running details (" + chip + ")",
   unknownModel: "unknown model",
   elapsed: e => e + "% of 5h elapsed",
@@ -445,29 +466,63 @@ function fmtRunning(a, st, tr) {
   const fg = hasFg ? act.runningFg : null;
   if (Number.isInteger(bg) && bg >= 0) {
     if (hasFg) {
-      if (Number.isInteger(fg) && fg >= 0) return { text: tr.running(fg, bg), na: false };
-      return { text: tr.runningNA, na: true };
+      if (Number.isInteger(fg) && fg >= 0) return { text: tr.running(fg, bg), na: false, fg, bg };
+      return { text: tr.runningNA, na: true, fg: null, bg: null };
     }
-    return { text: tr.runningBgOnly(bg), na: false };
+    return { text: tr.runningBgOnly(bg), na: false, fg: null, bg };
   }
-  return { text: tr.runningNA, na: true };
+  return { text: tr.runningNA, na: true, fg: null, bg: null };
 }
 
-function fmtRunningDetails(a, st, tr) {
+const THINK_RANK = { max: 4, high: 3, medium: 2, low: 1 };
+
+function fmtRunningPopup(a, r, st, tr) {
+  if (r.na) return { rows: null, message: tr.runningNATip };
+  const total = (r.fg ?? 0) + (r.bg ?? 0);
+  if (total === 0) return { rows: null, message: tr.runningNone };
   const act = st.ok && a.activity ? a.activity : null;
-  if (!act || !Array.isArray(act.runningDetails) || !act.runningDetails.length) return null;
-  if (!Number.isInteger(act.running) || act.running < 0 || !Number.isInteger(act.runningFg) || act.runningFg < 0) return null;
-  let fgSum = 0, bgSum = 0;
-  const lines = [];
-  for (const item of act.runningDetails) {
-    if (!item || (item.kind !== "fg" && item.kind !== "bg") || !Number.isInteger(item.count) || item.count <= 0) return null;
-    if (item.kind === "fg") fgSum += item.count; else bgSum += item.count;
-    const model = typeof item.model === "string" && item.model.trim() ? item.model.trim() : tr.unknownModel;
-    const thinking = typeof item.thinking === "string" && item.thinking.trim() ? " (" + item.thinking.trim() + ")" : "";
-    lines.push((item.kind === "fg" ? "FG" : "BG") + " · " + model + thinking + " ×" + item.count);
+  if (!act || !Array.isArray(act.runningDetails) || !act.runningDetails.length) {
+    return { rows: null, message: tr.runningDetailsNA };
   }
-  if (fgSum !== act.runningFg || bgSum !== act.running) return null;
-  return lines;
+  if (!Number.isInteger(r.fg) || !Number.isInteger(r.bg)) {
+    return { rows: null, message: tr.runningDetailsNA };
+  }
+  let fgSum = 0, bgSum = 0;
+  const grouped = new Map();
+  for (const item of act.runningDetails) {
+    if (!item || (item.kind !== "fg" && item.kind !== "bg") || !Number.isInteger(item.count) || item.count <= 0) {
+      return { rows: null, message: tr.runningDetailsNA };
+    }
+    if (item.kind === "fg") fgSum += item.count; else bgSum += item.count;
+    const rawModel = typeof item.model === "string" ? item.model.trim() : "";
+    const thinking = typeof item.thinking === "string" ? item.thinking.trim() : "";
+    const key = rawModel + "\0" + thinking;
+    let entry = grouped.get(key);
+    if (!entry) {
+      entry = { rawModel, model: rawModel || tr.unknownModel, thinking, fg: 0, bg: 0 };
+      grouped.set(key, entry);
+    }
+    if (item.kind === "fg") entry.fg += item.count; else entry.bg += item.count;
+  }
+  if (fgSum !== r.fg || bgSum !== r.bg) {
+    return { rows: null, message: tr.runningDetailsNA };
+  }
+  const rows = Array.from(grouped.values()).sort((x, y) => {
+    const dt = (y.fg + y.bg) - (x.fg + x.bg);
+    if (dt !== 0) return dt;
+    const xm = x.rawModel || "\uffff", ym = y.rawModel || "\uffff";
+    if (xm !== ym) return xm < ym ? -1 : 1;
+    const xr = THINK_RANK[x.thinking.toLowerCase()] || 0;
+    const yr = THINK_RANK[y.thinking.toLowerCase()] || 0;
+    if (xr !== yr) return yr - xr;
+    return x.thinking < y.thinking ? -1 : x.thinking > y.thinking ? 1 : 0;
+  }).map(entry => {
+    const parts = [];
+    if (entry.fg > 0) parts.push("FG " + entry.fg);
+    if (entry.bg > 0) parts.push("BG " + entry.bg);
+    return { model: entry.model, thinking: entry.thinking, counts: parts.join(" · ") };
+  });
+  return { rows, message: null };
 }
 
 const num = v => typeof v === "number" && Number.isFinite(v);
@@ -1035,35 +1090,41 @@ function render(doc) {
     let runPopup = null;
     if (activityOn) {
       const r = fmtRunning(a, actSt, T);
-      const runLines = r.na ? null : fmtRunningDetails(a, actSt, T);
-      if (runLines) {
-        head.classList.add("has-pool-popup");
-        const detailId = "act-run-detail-" + idx;
-        const chip = el("button", "act-chip act-chip-btn", r.text);
-        chip.type = "button";
-        chip.setAttribute("aria-controls", detailId);
-        chip.setAttribute("aria-label", T.runningDetailLabel(a.name || a.source || "", r.text));
-        const popup = el("div", "act-detail");
-        popup.id = detailId;
-        for (const line of runLines) popup.append(el("div", "act-detail-line", line));
-        function revealRun(open) {
-          chip.setAttribute("aria-expanded", open ? "true" : "false");
-          popup.hidden = !open;
+      const runInfo = fmtRunningPopup(a, r, actSt, T);
+      head.classList.add("has-pool-popup");
+      const detailId = "act-run-detail-" + idx;
+      const chip = el("button", r.na ? "act-chip act-chip-btn na" : "act-chip act-chip-btn", r.text);
+      chip.type = "button";
+      chip.setAttribute("aria-controls", detailId);
+      chip.setAttribute("aria-label", T.runningDetailLabel(a.name || a.source || "", r.text));
+      if (r.na) chip.title = T.runningNATip;
+      const popup = el("div", "act-detail");
+      popup.id = detailId;
+      if (runInfo.rows) {
+        for (const row of runInfo.rows) {
+          const line = el("div", "act-detail-line act-run-row");
+          const main = el("span", "act-run-main");
+          main.append(el("span", "act-run-model", row.model));
+          if (row.thinking) main.append(el("span", "act-run-think", row.thinking));
+          line.append(main, el("span", "act-run-counts", row.counts));
+          popup.append(line);
         }
-        function toggleRun() {
-          const wasOpen = !popup.hidden;
-          closePoolPopups();
-          if (!wasOpen) { openPools.add(detailId); revealRun(true); }
-        }
-        revealRun(openPools.has(detailId));
-        chip.onclick = toggleRun;
-        title.append(chip);
-        runPopup = popup;
       } else {
-        const chip = el("span", r.na ? "act-chip na" : "act-chip", r.text);
-        if (r.na) chip.title = T.runningNATip;
-        title.append(chip);
+        popup.append(el("div", "act-detail-line", runInfo.message));
       }
+      function revealRun(open) {
+        chip.setAttribute("aria-expanded", open ? "true" : "false");
+        popup.hidden = !open;
+      }
+      function toggleRun() {
+        const wasOpen = !popup.hidden;
+        closePoolPopups();
+        if (!wasOpen) { openPools.add(detailId); revealRun(true); }
+      }
+      revealRun(openPools.has(detailId));
+      chip.onclick = toggleRun;
+      title.append(chip);
+      runPopup = popup;
     }
 
     const controls = el("div", "reorder");
