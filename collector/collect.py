@@ -50,6 +50,7 @@ MIN_SEGMENT_DF = 10               # 5h pp a segment must move to contribute
 MIN_TOTAL_DF = 50                 # total measured 5h pp before any ratio is shown
 MAX_REL_SPREAD = 0.25             # (high - low) / ratio after rounding bounds
 MAX_OPEN_SPREAD = 0.5             # opening point bounds must be within half a slot
+MAX_SEGMENT_VARIANCE_RATIO = 1.5  # max/min segment rate allowed as preliminary empirical band
 DROP_TOLERANCE_PP = 0.5           # tolerate sub-0.5pp float jitter/drift without poisoning a segment
 
 def find_paseo(cfg):
@@ -547,10 +548,20 @@ def _estimate_parts(parts, raw_checks):
     lo, hi = segment_interval(DF, DW, QF, QW)
     if not (0 <= lo <= k <= hi <= 1.0):
         return None, "insufficient"
-    for p in raw_checks:
-        plo, phi = segment_interval(*p)
-        if phi < lo or plo > hi:
+    intervals = [segment_interval(*p) for p in raw_checks]
+    strict_consistent = all(not (phi < lo or plo > hi) for plo, phi in intervals)
+    if not strict_consistent:
+        if lo == 0 or not raw_checks:
             return None, "inconsistent"
+        pks = [p[1] / p[0] for p in raw_checks]
+        min_pk, max_pk = min(pks), max(pks)
+        if min_pk <= 0 or max_pk / min_pk > MAX_SEGMENT_VARIANCE_RATIO:
+            return None, "inconsistent"
+        emp_lo = min(lo, min_pk, *(plo for plo, _ in intervals if plo > 0))
+        emp_hi = min(1.0, max(hi, max_pk, *(phi for _, phi in intervals)))
+        if not (0 < emp_lo <= k <= emp_hi <= 1.0):
+            return None, "inconsistent"
+        return (k, emp_lo, emp_hi, "preliminary"), "ok"
     if lo == 0:
         return (k, lo, hi, "preliminary"), "weak"
     confidence = "precise" if DF >= MIN_TOTAL_DF and (hi - lo) / k <= MAX_REL_SPREAD else "preliminary"

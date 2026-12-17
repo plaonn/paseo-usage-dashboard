@@ -462,6 +462,46 @@ class ActivityCollectorTests(unittest.TestCase):
         r = self.feed([(0, 30), (50, 55), (90, 75)], start=start, fr=start + 4 * 3600, wr=wr, step=1800)
         self.assertEqual(r["status"], "inconsistent")
 
+    def test_moderate_float_segment_variance_degrades_to_preliminary_and_rejects_large_divergence(self):
+        wr = T0 + 5 * 86400
+        # Segment 1 (float AGY Gemini-like): 22.4%p/5h over 33.45pp
+        t = T0
+        fr1 = t + 4 * 3600
+        for f, w in ((2.934, 38.044), (36.382, 45.540)):
+            _, acc = self.run_at([raw_antigravity(t, gem_5h=f, gem_wk=w, gem_fr=fr1, gem_wr=wr)], t + 5)
+            t += 1800
+        # Segment 2: 28.5%p/5h over 25pp (DF total > 50, ratio 1.27x <= 1.5x -> preliminary empirical band, never precise)
+        t = T0 + 6 * 3600
+        fr2 = t + 4 * 3600
+        for f, w in ((0.0, 45.479), (25.001, 52.597)):
+            _, acc = self.run_at([raw_antigravity(t, gem_5h=f, gem_wk=w, gem_fr=fr2, gem_wr=wr)], t + 5)
+            t += 1800
+        gem = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}["gemini-weekly"]
+        self.assertEqual(gem["status"], "ok")
+        self.assertEqual(gem["confidence"], "preliminary")
+        self.assertGreater(gem["slotPct"], 24.0)
+        self.assertLess(gem["slotPct"], 26.0)
+        self.assertLessEqual(gem["slotLow"], 22.5)
+        self.assertGreaterEqual(gem["slotHigh"], 28.4)
+        self.assertIn("slot", gem)
+
+        # Segment 3: 2x jump (45%p/5h vs 22.4%p/5h -> > 1.5x) still fails closed as inconsistent
+        t = T0 + 12 * 3600
+        fr3 = t + 4 * 3600
+        for f, w in ((0.0, 55.0), (20.123, 64.055)):
+            _, acc = self.run_at([raw_antigravity(t, gem_5h=f, gem_wk=w, gem_fr=fr3, gem_wr=wr)], t + 5)
+            t += 1800
+        gem2 = {r["weeklyId"]: r for r in acc["antigravity"]["activity"]["rulers"]}["gemini-weekly"]
+        self.assertEqual(gem2["status"], "inconsistent")
+
+        # Zero-weekly segment contradicting positive segment also stays inconsistent
+        est, status = collect._estimate_parts(
+            [(30.0, 7.5, 1e-6, 1e-6), (20.0, 0.0, 1e-6, 1e-6)],
+            [(30.0, 7.5, 1e-6, 1e-6), (20.0, 0.0, 1e-6, 1e-6)],
+        )
+        self.assertIsNone(est)
+        self.assertEqual(status, "inconsistent")
+
     def test_saturated_5h_and_stale_or_cached_observations_do_not_extend(self):
         self.feed([(0, 20), (40, 24)])
         self.feed([(100, 30)], start=T0 + 1800, fr=T0 + 4 * 3600, wr=T0 + 5 * 86400)            # capped: closed, endpoint stays at 40
