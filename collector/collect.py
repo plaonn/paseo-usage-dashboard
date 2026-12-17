@@ -168,13 +168,22 @@ def classify_background(agent, workspace_bg):
     return workspace_bg[ws]
 
 
-def count_running(snapshot, raw_accounts, sanitized):
-    """Count running BG and FG agents per pool by exact provider == sourceId.
+def _clean_tag(value):
+    if not isinstance(value, str):
+        return None
+    s = " ".join(value.split()).strip()
+    if not s or any(ord(ch) < 32 for ch in s):
+        return None
+    return s[:80]
 
-    Returns ({sanitized_key: int|None}, {sanitized_key: int|None}) for (bg, fg).
-    None means unavailable: listing failed, the provider has several pools
-    (mapping would be a guess), or a running agent of that provider cannot be
-    classified BG/FG. 0 is a real zero.
+
+def count_running(snapshot, raw_accounts, sanitized):
+    """Count running BG and FG agents and aggregate model/thinking per pool.
+
+    Returns ({key: int|None}, {key: int|None}, {key: list|None}) for
+    (bg, fg, details). None means unavailable: listing failed, the provider has
+    several pools (mapping would be a guess), or a running agent of that
+    provider cannot be classified BG/FG. 0 / [] is a real zero.
     """
     per_source = {}
     for a in sanitized:
@@ -182,30 +191,59 @@ def count_running(snapshot, raw_accounts, sanitized):
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("agents"), list) \
             or not isinstance(snapshot.get("workspaces"), list):
         na = {a["key"]: None for a in sanitized}
-        return na, dict(na)
+        return na, dict(na), dict(na)
     workspace_bg = {}
     for w in snapshot["workspaces"]:
         if isinstance(w, dict) and isinstance(w.get("workspaceId"), str) and isinstance(w.get("background"), bool):
             workspace_bg[w["workspaceId"]] = w["background"]
-    bg, fg, unknown = {}, {}, set()
+    bg, fg, details, unknown = {}, {}, {}, set()
     for ag in snapshot["agents"]:
         if not isinstance(ag, dict) or ag.get("status") != "running":
             continue
-        prov = str(ag.get("provider") or "").split("/", 1)[0]
+        raw_prov = str(ag.get("provider") or "").strip()
+        if "/" in raw_prov:
+            prov, raw_model = raw_prov.split("/", 1)
+        else:
+            prov, raw_model = raw_prov, ""
         kind = classify_background(ag, workspace_bg)
         if kind is None:
             unknown.add(prov)
-        elif kind:
-            bg[prov] = bg.get(prov, 0) + 1
         else:
-            fg[prov] = fg.get(prov, 0) + 1
-    bg_out, fg_out = {}, {}
+            if kind:
+                bg[prov] = bg.get(prov, 0) + 1
+                kind_str = "bg"
+            else:
+                fg[prov] = fg.get(prov, 0) + 1
+                kind_str = "fg"
+            model = _clean_tag(raw_model)
+            thinking = _clean_tag(ag.get("thinking"))
+            bucket = details.setdefault(prov, {})
+            dkey = (kind_str, model or "", thinking or "")
+            bucket[dkey] = bucket.get(dkey, 0) + 1
+    bg_out, fg_out, det_out = {}, {}, {}
     for a in sanitized:
         src = a["source"]
         unavailable = per_source[src] != 1 or src in unknown
-        bg_out[a["key"]] = None if unavailable else bg.get(src, 0)
-        fg_out[a["key"]] = None if unavailable else fg.get(src, 0)
-    return bg_out, fg_out
+        if unavailable:
+            bg_out[a["key"]] = None
+            fg_out[a["key"]] = None
+            det_out[a["key"]] = None
+            continue
+        bg_out[a["key"]] = bg.get(src, 0)
+        fg_out[a["key"]] = fg.get(src, 0)
+        items = []
+        for (kind_str, model, thinking), count in sorted(
+            (details.get(src) or {}).items(),
+            key=lambda kv: (0 if kv[0][0] == "fg" else 1, -kv[1], kv[0][1], kv[0][2]),
+        ):
+            item = {"kind": kind_str, "count": count}
+            if model:
+                item["model"] = model
+            if thinking:
+                item["thinking"] = thinking
+            items.append(item)
+        det_out[a["key"]] = items
+    return bg_out, fg_out, det_out
 
 
 def _paseo_json(paseo_bin, args):
@@ -551,12 +589,13 @@ def build_pair_ruler(state, ref, acct, five, week, now, include_ids=False):
     return out
 
 
-def build_activity(state, refs, running, running_fg, sanitized, now, sampled_at):
+def build_activity(state, refs, running, running_fg, running_details, sanitized, now, sampled_at):
     """Attach only derived, aggregate fields to each sanitized account."""
     for acct in sanitized:
         entry = {
             "running": running.get(acct["key"]),
             "runningFg": running_fg.get(acct["key"]),
+            "runningDetails": running_details.get(acct["key"]),
         }
         if acct.get("status") != "available":
             entry["ruler"] = {"status": "unavailable"}
@@ -593,22 +632,24 @@ def collect_activity(cfg, paseo_bin, raw_accounts, sanitized, now, agents_fn=lis
     state = load_json(path) or {}
     cadence = int(cfg.get("activitySampleSeconds", ACTIVITY_SAMPLE_SEC))
     last = state.get("running") or {}
-    if last.get("at") and "fgCounts" in last and 0 <= now - last["at"] < cadence:
+    if last.get("at") and "fgCounts" in last and "details" in last and 0 <= now - last["at"] < cadence:
         running = last.get("counts") or {}
         running_fg = last.get("fgCounts") or {}
+        running_details = last.get("details") or {}
         sampled_at = last["at"]
     else:
         agents = agents_fn(paseo_bin)
-        running, running_fg = count_running(agents, raw_accounts, sanitized)
+        running, running_fg, running_details = count_running(agents, raw_accounts, sanitized)
         sampled_at = now if agents is not None else last.get("at")
         if agents is not None:
-            state["running"] = {"at": now, "counts": running, "fgCounts": running_fg}
+            state["running"] = {"at": now, "counts": running, "fgCounts": running_fg, "details": running_details}
     refs = pool_refs(raw_accounts, sanitized)
     record_pairs(state, refs, sanitized, now)
     if sampled_at is None or not (-FUTURE_SKEW_SEC <= now - sampled_at <= RUNNING_FRESH_SEC):
         running = {a["key"]: None for a in sanitized}
         running_fg = {a["key"]: None for a in sanitized}
-    meta = build_activity(state, refs, running, running_fg, sanitized, now, sampled_at)
+        running_details = {a["key"]: None for a in sanitized}
+    meta = build_activity(state, refs, running, running_fg, running_details, sanitized, now, sampled_at)
     try:
         atomic_write(path, json.dumps(state, separators=(",", ":")).encode(), mode=0o600)
     except OSError:

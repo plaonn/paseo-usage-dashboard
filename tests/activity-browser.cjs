@@ -14,7 +14,10 @@ function doc(now) {
     resetsAt: iso(now + 50 * H), durationSeconds: 604800, tone: "ok"});
   return {generatedAt: iso(now), activity: {version: 2, sampledAt: iso(now)}, accounts: [
     {key: "claude", source: "claude", name: "Claude", plan: "Pro", status: "available", successfulAt: iso(now),
-      activity: {running: 2, runningFg: 1, ruler: {status: "ok", confidence: "precise", fiveHourId: "five_hour", weeklyId: "weekly",
+      activity: {running: 2, runningFg: 1, runningDetails: [
+        {kind: "fg", count: 1, model: "claude-opus-5-5", thinking: "high"},
+        {kind: "bg", count: 2, model: "claude-sonnet-5-5", thinking: "medium"},
+      ], ruler: {status: "ok", confidence: "precise", fiveHourId: "five_hour", weeklyId: "weekly",
         slotPct: 10, slotLow: 9.6, slotHigh: 10.4,
         slot: {openedPct: 27, openedLow: 26.5, openedHigh: 27.5, basis: "measured"}}},
       windows: [five("five_hour", "Session", 30, 3 * H), weekly("weekly", "Weekly", 30)]},
@@ -166,6 +169,18 @@ async function checkPixelRows(browser, density) {
 
       await claudeToggle.press("Enter");
       await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".act-detail:visible").count(), 0);
+
+      // open running model/thinking breakdown via the FG/BG chip without horizontal overflow
+      const runBtn = page.locator(".card").nth(0).locator(".act-chip-btn");
+      await runBtn.tap();
+      assert.equal(await runBtn.getAttribute("aria-expanded"), "true");
+      assert.equal(await page.locator(".act-detail:visible").count(), 1);
+      const runText = await page.locator(".card").nth(0).locator(".card-head .act-detail:visible").innerText();
+      assert(/FG · claude-opus-5-5 \(high\) ×1/.test(runText) && /BG · claude-sonnet-5-5 \(medium\) ×2/.test(runText), runText);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.keyboard.press("Escape");
+      assert.equal(await runBtn.getAttribute("aria-expanded"), "false");
       assert.equal(await page.locator(".act-detail:visible").count(), 0);
 
       if (process.env.SHOTS) await page.screenshot({path: path.join(process.env.SHOTS, locale + "-activity.png"), fullPage: true});

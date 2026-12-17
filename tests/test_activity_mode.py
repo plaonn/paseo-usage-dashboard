@@ -83,12 +83,12 @@ def raw_antigravity(observed, *, gem_5h=4.01, gem_wk=1.67, gem_fr=None, gem_wr=N
 AGENTS = {
     "agents": [
         # running, agent FG flag but in a BG workspace -> BG
-        {"id": "agent-uuid-1", "name": "secret project task", "provider": "claude/opus", "status": "running",
-         "cwd": "~/secret-project", "workspaceId": "wks_secret", "background": False, "backgroundWork": False},
-        # running, agent-level background flag -> BG
+        {"id": "agent-uuid-1", "name": "secret project task", "provider": "claude/claude-sonnet-5-5", "thinking": "medium",
+         "status": "running", "cwd": "~/secret-project", "workspaceId": "wks_secret", "background": False, "backgroundWork": False},
+        # running, agent-level background flag -> BG (bare provider without model, no thinking)
         {"id": "agent-uuid-5", "provider": "claude", "status": "running", "background": True, "workspaceId": "wks_fg"},
         # running FG agent in FG workspace -> FG, even with backgroundWork true
-        {"id": "agent-uuid-6", "provider": "claude", "status": "running", "background": False,
+        {"id": "agent-uuid-6", "provider": "claude/claude-opus-5-5", "thinking": "high", "status": "running", "background": False,
          "backgroundWork": True, "workspaceId": "wks_fg"},
         {"id": "agent-uuid-2", "provider": "claude", "status": "idle", "background": True, "workspaceId": "wks_secret"},
         {"id": "agent-uuid-3", "provider": "claude-lean/opus", "status": "running", "background": True},
@@ -119,8 +119,34 @@ class ActivityCollectorTests(unittest.TestCase):
         _, acc = self.run_at(raws, T0 + 30)
         self.assertEqual(acc["claude"]["activity"]["running"], 2)    # BG; claude-lean not counted
         self.assertEqual(acc["claude"]["activity"]["runningFg"], 1)  # FG in FG workspace
+        self.assertEqual(acc["claude"]["activity"]["runningDetails"], [
+            {"kind": "fg", "count": 1, "model": "claude-opus-5-5", "thinking": "high"},
+            {"kind": "bg", "count": 1},
+            {"kind": "bg", "count": 1, "model": "claude-sonnet-5-5", "thinking": "medium"},
+        ])
         self.assertEqual(acc["codex"]["activity"]["running"], 0)
         self.assertEqual(acc["codex"]["activity"]["runningFg"], 0)
+        self.assertEqual(acc["codex"]["activity"]["runningDetails"], [])
+
+    def test_running_details_aggregate_and_sort_deterministically(self):
+        raws = [raw_account("codex", 5, T0)]
+        snap = {
+            "agents": [
+                {"provider": "codex/gpt-6.1-sol", "thinking": "medium", "status": "running", "background": True, "workspaceId": "w"},
+                {"provider": "codex/gpt-6.1-sol", "thinking": "medium", "status": "running", "background": True, "workspaceId": "w"},
+                {"provider": "codex/gpt-6-luna", "thinking": "max", "status": "running", "background": True, "workspaceId": "w"},
+                {"provider": "codex/gpt-6.1-terra", "thinking": "high", "status": "running", "background": False, "workspaceId": "w"},
+            ],
+            "workspaces": [{"workspaceId": "w", "background": False}],
+        }
+        _, acc = self.run_at(raws, T0 + 30, agents=snap)
+        self.assertEqual(acc["codex"]["activity"]["running"], 3)
+        self.assertEqual(acc["codex"]["activity"]["runningFg"], 1)
+        self.assertEqual(acc["codex"]["activity"]["runningDetails"], [
+            {"kind": "fg", "count": 1, "model": "gpt-6.1-terra", "thinking": "high"},
+            {"kind": "bg", "count": 2, "model": "gpt-6.1-sol", "thinking": "medium"},
+            {"kind": "bg", "count": 1, "model": "gpt-6-luna", "thinking": "max"},
+        ])
 
     def test_ambiguous_multi_pool_and_listing_failure_are_unavailable(self):
         raws = [raw_account("claude", 10, T0, rid="claude:a"), raw_account("claude", 20, T0, rid="claude:b"),
@@ -128,13 +154,17 @@ class ActivityCollectorTests(unittest.TestCase):
         _, acc = self.run_at(raws, T0 + 30)
         self.assertIsNone(acc["claude"]["activity"]["running"])
         self.assertIsNone(acc["claude"]["activity"]["runningFg"])
+        self.assertIsNone(acc["claude"]["activity"]["runningDetails"])
         self.assertIsNone(acc["claude#2"]["activity"]["running"])
         self.assertIsNone(acc["claude#2"]["activity"]["runningFg"])
+        self.assertIsNone(acc["claude#2"]["activity"]["runningDetails"])
         self.assertEqual(acc["codex"]["activity"]["running"], 0)
         self.assertEqual(acc["codex"]["activity"]["runningFg"], 0)
+        self.assertEqual(acc["codex"]["activity"]["runningDetails"], [])
         _, acc = self.run_at([raw_account("codex", 5, T0)], T0 + 200, agents=None)
         self.assertIsNone(acc["codex"]["activity"]["running"])
         self.assertIsNone(acc["codex"]["activity"]["runningFg"])
+        self.assertIsNone(acc["codex"]["activity"]["runningDetails"])
 
     def test_running_fg_counted_and_unknown_metadata_is_unavailable(self):
         raws = [raw_account("claude", 10, T0), raw_account("codex", 5, T0)]
@@ -167,21 +197,29 @@ class ActivityCollectorTests(unittest.TestCase):
         _, acc = self.run_at(raws, T0)
         self.assertEqual(acc["claude"]["activity"]["running"], 2)
         self.assertEqual(acc["claude"]["activity"]["runningFg"], 1)
+        self.assertEqual(len(acc["claude"]["activity"]["runningDetails"]), 3)
         _, acc = self.run_at(raws, T0 + 150, agents=None)   # listing fails, last sample 150s old
         self.assertIsNone(acc["claude"]["activity"]["running"])
         self.assertIsNone(acc["claude"]["activity"]["runningFg"])
+        self.assertIsNone(acc["claude"]["activity"]["runningDetails"])
 
-    def test_legacy_running_cache_without_fg_counts_resamples(self):
+    def test_legacy_running_cache_without_fg_or_details_resamples(self):
         raws = [raw_account("claude", 10, T0)]
-        with open(self.cfg["activityStateFile"], "w") as f:
-            json.dump({"v": collect.ACTIVITY_VERSION, "running": {"at": T0, "counts": {"claude": 0}}}, f)
-        calls = []
-        accts = collect.sanitize(raws)
-        collect.collect_activity(dict(self.cfg, activitySampleSeconds=60), "paseo", raws, accts, T0 + 10,
-                                 agents_fn=lambda _b: calls.append(1) or AGENTS)
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(accts[0]["activity"]["running"], 2)
-        self.assertEqual(accts[0]["activity"]["runningFg"], 1)
+        for old_running in (
+            {"at": T0, "counts": {"claude": 0}},
+            {"at": T0, "counts": {"claude": 0}, "fgCounts": {"claude": 0}},
+        ):
+            with self.subTest(keys=sorted(old_running)):
+                with open(self.cfg["activityStateFile"], "w") as f:
+                    json.dump({"v": collect.ACTIVITY_VERSION, "running": old_running}, f)
+                calls = []
+                accts = collect.sanitize(raws)
+                collect.collect_activity(dict(self.cfg, activitySampleSeconds=60), "paseo", raws, accts, T0 + 10,
+                                         agents_fn=lambda _b: calls.append(1) or AGENTS)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(accts[0]["activity"]["running"], 2)
+                self.assertEqual(accts[0]["activity"]["runningFg"], 1)
+                self.assertEqual(len(accts[0]["activity"]["runningDetails"]), 3)
 
     def feed(self, points, start=T0, fr=None, wr=None, src="codex", plan="plus", step=600):
         """points: [(five_used, weekly_used)], one fresh observation per `step` seconds."""
@@ -612,7 +650,7 @@ class ActivityCollectorTests(unittest.TestCase):
             self.assertNotIn(secret, published)
             self.assertNotIn(secret, stored)
         self.assertEqual(oct(os.stat(self.cfg["activityStateFile"]).st_mode & 0o777), "0o600")
-        self.assertEqual(set(acc["claude"]["activity"]), {"running", "runningFg", "ruler"})
+        self.assertEqual(set(acc["claude"]["activity"]), {"running", "runningFg", "runningDetails", "ruler"})
 
     def test_activity_can_be_disabled(self):
         self.cfg["activity"] = False
@@ -637,7 +675,7 @@ if a[:2] == ["usage", "ls"]:
     assert "--refresh" not in a
     print(open(os.environ["FAKE_USAGE"]).read())
 elif a[:1] == ["ls"]:
-    print(json.dumps([{"id": "x", "provider": "claude", "status": "running", "background": True, "workspaceId": "w"}]))
+    print(json.dumps([{"id": "x", "provider": "claude/claude-opus-5-5", "thinking": "high", "status": "running", "background": True, "workspaceId": "w"}]))
 elif a[:2] == ["workspace", "ls"]:
     print(json.dumps([{"workspaceId": "w", "background": True}]))
 else:
@@ -672,6 +710,9 @@ class CollectorMainTests(unittest.TestCase):
                 if enabled:
                     self.assertEqual(doc["accounts"][0]["activity"]["running"], 1)
                     self.assertEqual(doc["accounts"][0]["activity"]["runningFg"], 0)
+                    self.assertEqual(doc["accounts"][0]["activity"]["runningDetails"], [
+                        {"kind": "bg", "count": 1, "model": "claude-opus-5-5", "thinking": "high"},
+                    ])
                     self.assertIn("activity", doc)
                 else:
                     self.assertNotIn("activity", doc)
@@ -694,9 +735,9 @@ function element(tag) {
 }
 const elements = new Map();
 const document = {documentElement: {}, createElement: element, addEventListener() {},
-  querySelectorAll() { return nodes(elements.get("app")).filter(n => n.className === "pool-hit" && n.attrs["aria-expanded"] === "true"); },
+  querySelectorAll() { return nodes(elements.get("app")).filter(n => n.attrs && n.attrs["aria-controls"] && n.attrs["aria-expanded"] === "true"); },
   getElementById(id) {
-    if (elements.has("app") && id.startsWith("act-detail-")) return nodes(elements.get("app")).find(n => n.id === id);
+    if (elements.has("app") && (id.startsWith("act-detail-") || id.startsWith("act-run-detail-"))) return nodes(elements.get("app")).find(n => n.id === id);
     if (!elements.has(id)) elements.set(id, element()); return elements.get(id);
   }};
 const _now = Date.now();
@@ -717,7 +758,10 @@ const prelimRuler = {status: "ok", confidence: "preliminary", fiveHourId: "five_
   slot: {openedPct: 20, openedLow: 19.42, openedHigh: 20.5, basis: "measured"}};
 // 5h window started 2h ago (3h left): 40% elapsed.
 const acct = {key: "claude", source: "claude", name: "Claude", status: "available", successfulAt: _iso(_now - 120000),
-  activity: {running: 2, runningFg: 1, ruler}, windows: [five(30, 3 * H), weekly(30)]};
+  activity: {running: 2, runningFg: 1, runningDetails: [
+    {kind: "fg", count: 1, model: "claude-opus-5-5", thinking: "high"},
+    {kind: "bg", count: 2, model: "claude-sonnet-5-5", thinking: "medium"},
+  ], ruler}, windows: [five(30, 3 * H), weekly(30)]};
 // Reversed provider order (observed live AGY payload): gemini-weekly, gemini-5h, 3p-weekly, 3p-5h
 const ag = {key: "antigravity", source: "antigravity", name: "Antigravity", status: "available", successfulAt: _iso(_now),
   activity: {running: 0, runningFg: 0, rulers: [
@@ -768,6 +812,14 @@ const docs = {
                  accounts: [{...acct, activity: {running: 2, ruler}}]},
   partialRunning: {generatedAt: _iso(_now), activity: meta(_now - 60000),
                    accounts: [{...acct, activity: {running: 2, runningFg: null, ruler}}]},
+  badRunningDetails: {generatedAt: _iso(_now), activity: meta(_now - 60000),
+                      accounts: [{...acct, activity: {running: 2, runningFg: 1, runningDetails: [
+                        {kind: "fg", count: 1, model: "claude-opus-5-5", thinking: "high"},
+                      ], ruler}}]},
+  unknownModelRun: {generatedAt: _iso(_now), activity: meta(_now - 60000),
+                    accounts: [{...acct, activity: {running: 0, runningFg: 1, runningDetails: [
+                      {kind: "fg", count: 1},
+                    ], ruler}}]},
   prelim: {generatedAt: _iso(_now), activity: meta(_now - 60000),
            accounts: [{...acct, windows: [five(20, 3 * H), weekly(22)], activity: {running: 1, ruler: prelimRuler}}]},
   weak: {generatedAt: _iso(_now), activity: meta(_now - 60000),
@@ -824,6 +876,15 @@ for (const [k, d] of Object.entries(docs)) {
   render(d);
   const cards = elements.get("app").children;
   const closed = cards.map(flatVisible);
+  const runToggles = cards.map(card => nodes(card).find(n => n.className === "act-chip act-chip-btn") || null);
+  const runDetailsOpened = runToggles.map((btn, i) => {
+    if (!btn) return null;
+    btn.onclick();
+    const pop = nodes(cards[i]).find(n => n.id === btn.attrs["aria-controls"] && !n.hidden);
+    const lines = pop ? (pop.children || []).map(c => c.textContent) : null;
+    btn.onclick();
+    return {lines, closedAfterSecondClick: Boolean(pop && pop.hidden), label: btn.attrs["aria-label"]};
+  });
   const toggles = nodes(elements.get("app")).filter(n => n.className === "pool-hit");
   const toggleInfo = toggles.map(b => ({text: b.textContent, cls: b.className, expanded: b.attrs["aria-expanded"], label: b.attrs["aria-label"]}));
   const snapshots = cards.map(() => new Set());
@@ -841,7 +902,7 @@ for (const [k, d] of Object.entries(docs)) {
   const opened = snapshots.map((s, i) => closed[i] + [...s].join(""));
   const afterToggleExpanded = toggles.map(b => b.attrs["aria-expanded"]);
   out[k] = {
-    closed, opened, byRow, meta: elements.get("meta").textContent, shapes: shapes(),
+    closed, opened, byRow, runDetailsOpened, meta: elements.get("meta").textContent, shapes: shapes(),
     toggles: toggleInfo, afterToggleExpanded,
     rowIds: cards.map(rowIds), rowPairs: cards.map(rowPairs),
   };
@@ -880,7 +941,7 @@ class ActivityRenderTests(unittest.TestCase):
     def test_default_mode_is_original(self):
         out = self.run_js("en")
         joined = " ".join(out["fresh"]["closed"])
-        for word in ("BG", "FG", "pp", "elapsed", "full 5h", "×5h"):
+        for word in ("BG", "FG", "claude-opus-5-5", "pp", "elapsed", "full 5h", "×5h"):
             self.assertNotIn(word, joined)
         self.assertEqual(out["fresh"]["shapes"], [])
         self.assertEqual(out["fresh"]["toggles"], [])
@@ -906,6 +967,16 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertIn("|FG 0 · BG 0|", out["fresh"]["closed"][1])
         self.assertIn("|BG 2|", out["bgOnlyLegacy"]["closed"][0])
         self.assertIn("|FG/BG —|", out["partialRunning"]["closed"][0])
+        # Running model/thinking details stay hidden until the chip is clicked
+        self.assertNotIn("claude-opus-5-5", closed_all)
+        self.assertEqual(out["fresh"]["runDetailsOpened"][0]["lines"], [
+            "FG · claude-opus-5-5 (high) ×1",
+            "BG · claude-sonnet-5-5 (medium) ×2",
+        ])
+        self.assertTrue(out["fresh"]["runDetailsOpened"][0]["closedAfterSecondClick"])
+        self.assertIsNone(out["fresh"]["runDetailsOpened"][1])
+        self.assertIsNone(out["badRunningDetails"]["runDetailsOpened"][0])
+        self.assertEqual(out["unknownModelRun"]["runDetailsOpened"][0]["lines"], ["FG · unknown model ×1"])
         # Inline weekly 5h slot balance (after consuming current active 5h): Claude (73-10)/10 = 6.3 / 10
         self.assertIn("|6.3/10 ×5h|", out["fresh"]["closed"][0])
         # Preliminary Codex: (80-10)/10 = 7 / 10 with approx prefix
@@ -1056,6 +1127,11 @@ class ActivityRenderTests(unittest.TestCase):
         self.assertIn("|FG 1 · BG 2|", out["fresh"]["closed"][0])
         self.assertIn("|BG 2개|", out["bgOnlyLegacy"]["closed"][0])
         self.assertIn("|FG/BG —|", out["partialRunning"]["closed"][0])
+        self.assertEqual(out["fresh"]["runDetailsOpened"][0]["lines"], [
+            "FG · claude-opus-5-5 (high) ×1",
+            "BG · claude-sonnet-5-5 (medium) ×2",
+        ])
+        self.assertEqual(out["unknownModelRun"]["runDetailsOpened"][0]["lines"], ["FG · 모델 미상 ×1"])
         self.assertIn("|6.3/10회|", out["fresh"]["closed"][0])
         self.assertIn("|≈7/10회|", out["prelim"]["closed"][0])
         self.assertNotIn("경과", out["fresh"]["closed"][0])

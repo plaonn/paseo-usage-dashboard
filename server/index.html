@@ -153,8 +153,21 @@
     border-radius: 999px;
     white-space: nowrap;
     flex: 0 0 auto;
+    border: 1px solid transparent;
+    font-family: inherit;
+    line-height: 1.45;
   }
   .act-chip.na { color: var(--dim); }
+  .act-chip-btn {
+    cursor: pointer;
+    border-color: #3d4048;
+  }
+  .act-chip-btn:hover,
+  .act-chip-btn[aria-expanded="true"] {
+    border-color: #565b66;
+    background: #34373e;
+  }
+  .act-chip-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .meter { position: relative; display: block; transform-origin: top left; }
   .meter.has-ruler { padding-bottom: 6px; }
   .meter .bar { position: relative; z-index: 1; }
@@ -180,7 +193,8 @@
     background: #4f5563; opacity: 1; z-index: 1; }
   .bar i.stripe.warning { background: #595552; }
   .bar i.stripe.danger { background: #5c5052; }
-  .row.has-pool-popup { position: relative; }
+  .row.has-pool-popup, .card-head.has-pool-popup { position: relative; }
+  .card-head .act-detail { z-index: 4; }
   .pool-hit { cursor: pointer; border-radius: 4px; }
   .pool-hit:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
   .act-detail {
@@ -208,6 +222,7 @@
     .pace, .slot-pace { background: CanvasText; }
     .slot { border-color: CanvasText; }
     .act-detail { border-color: CanvasText; }
+    .act-chip-btn { border-color: CanvasText; }
   }
   @media (max-width: 420px) {
     header { flex-wrap: wrap; }
@@ -260,9 +275,10 @@ let lastDoc = null;
 const openPools = new Set();
 function closePoolPopups() {
   openPools.clear();
-  document.querySelectorAll('.pool-hit[aria-expanded="true"]').forEach(el => {
+  document.querySelectorAll('[aria-controls][aria-expanded="true"]').forEach(el => {
     el.setAttribute("aria-expanded", "false");
-    document.getElementById(el.getAttribute("aria-controls")).hidden = true;
+    const pop = document.getElementById(el.getAttribute("aria-controls"));
+    if (pop) pop.hidden = true;
   });
 }
 document.addEventListener("click", ev => {
@@ -283,6 +299,8 @@ const T = IS_KO ? {
   runningBgOnly: n => "BG " + n + "개",
   runningNA: "FG/BG —",
   runningNATip: "실행 중인 FG/BG 수를 확인할 수 없음",
+  runningDetailLabel: (name, chip) => name + " 실행 중 상세 (" + chip + ")",
+  unknownModel: "모델 미상",
   elapsed: e => "5시간 중 " + e + "% 경과",
   slotPrecise: (s, lo, hi) => "5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
   slotPrelim: (s, lo, hi) => "초기 추정 · 5시간 1회분 ≈ 주간 " + s + "%p (" + lo + "–" + hi + "%p)",
@@ -341,6 +359,8 @@ const T = IS_KO ? {
   runningBgOnly: n => "BG " + n,
   runningNA: "FG/BG —",
   runningNATip: "Running FG/BG count unavailable",
+  runningDetailLabel: (name, chip) => name + " running details (" + chip + ")",
+  unknownModel: "unknown model",
   elapsed: e => e + "% of 5h elapsed",
   slotPrecise: (s, lo, hi) => "1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
   slotPrelim: (s, lo, hi) => "Preliminary · 1 full 5h ≈ " + s + "pp weekly (" + lo + "–" + hi + "pp)",
@@ -431,6 +451,23 @@ function fmtRunning(a, st, tr) {
     return { text: tr.runningBgOnly(bg), na: false };
   }
   return { text: tr.runningNA, na: true };
+}
+
+function fmtRunningDetails(a, st, tr) {
+  const act = st.ok && a.activity ? a.activity : null;
+  if (!act || !Array.isArray(act.runningDetails) || !act.runningDetails.length) return null;
+  if (!Number.isInteger(act.running) || act.running < 0 || !Number.isInteger(act.runningFg) || act.runningFg < 0) return null;
+  let fgSum = 0, bgSum = 0;
+  const lines = [];
+  for (const item of act.runningDetails) {
+    if (!item || (item.kind !== "fg" && item.kind !== "bg") || !Number.isInteger(item.count) || item.count <= 0) return null;
+    if (item.kind === "fg") fgSum += item.count; else bgSum += item.count;
+    const model = typeof item.model === "string" && item.model.trim() ? item.model.trim() : tr.unknownModel;
+    const thinking = typeof item.thinking === "string" && item.thinking.trim() ? " (" + item.thinking.trim() + ")" : "";
+    lines.push((item.kind === "fg" ? "FG" : "BG") + " · " + model + thinking + " ×" + item.count);
+  }
+  if (fgSum !== act.runningFg || bgSum !== act.running) return null;
+  return lines;
 }
 
 const num = v => typeof v === "number" && Number.isFinite(v);
@@ -995,11 +1032,38 @@ function render(doc) {
     }
     title.append(el("span", "name", a.name));
     if (a.plan) title.append(el("span", "plan", a.plan));
+    let runPopup = null;
     if (activityOn) {
       const r = fmtRunning(a, actSt, T);
-      const chip = el("span", r.na ? "act-chip na" : "act-chip", r.text);
-      if (r.na) chip.title = T.runningNATip;
-      title.append(chip);
+      const runLines = r.na ? null : fmtRunningDetails(a, actSt, T);
+      if (runLines) {
+        head.classList.add("has-pool-popup");
+        const detailId = "act-run-detail-" + idx;
+        const chip = el("button", "act-chip act-chip-btn", r.text);
+        chip.type = "button";
+        chip.setAttribute("aria-controls", detailId);
+        chip.setAttribute("aria-label", T.runningDetailLabel(a.name || a.source || "", r.text));
+        const popup = el("div", "act-detail");
+        popup.id = detailId;
+        for (const line of runLines) popup.append(el("div", "act-detail-line", line));
+        function revealRun(open) {
+          chip.setAttribute("aria-expanded", open ? "true" : "false");
+          popup.hidden = !open;
+        }
+        function toggleRun() {
+          const wasOpen = !popup.hidden;
+          closePoolPopups();
+          if (!wasOpen) { openPools.add(detailId); revealRun(true); }
+        }
+        revealRun(openPools.has(detailId));
+        chip.onclick = toggleRun;
+        title.append(chip);
+        runPopup = popup;
+      } else {
+        const chip = el("span", r.na ? "act-chip na" : "act-chip", r.text);
+        if (r.na) chip.title = T.runningNATip;
+        title.append(chip);
+      }
     }
 
     const controls = el("div", "reorder");
@@ -1023,6 +1087,7 @@ function render(doc) {
     } else {
       head.append(title, controls);
     }
+    if (runPopup) head.append(runPopup);
     card.append(head);
 
     if (a.status !== "available") {
